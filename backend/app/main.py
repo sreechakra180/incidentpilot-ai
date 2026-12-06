@@ -55,7 +55,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="IncidentPilot AI", version=monitoring.APP_VERSION,
               description="Autonomous AI SRE & intelligent incident response platform", lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list, allow_credentials=False,
+app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
+                   allow_origin_regex=settings.cors_origin_regex or None, allow_credentials=False,
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-API-Key"])
 configure_tracing(app, settings.otel_exporter_otlp_endpoint)
 

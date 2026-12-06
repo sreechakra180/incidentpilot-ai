@@ -2,7 +2,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -19,11 +19,21 @@ class Settings(BaseSettings):
     environment: str = "development"
     log_level: str = "INFO"
     cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    cors_origin_regex: str = ""  # e.g. https://incidentpilot-.*\.vercel\.app for Vercel preview URLs
     # Optional shared secret required on mutating endpoints (approve/execute). Empty = disabled.
     app_api_key: str = ""
 
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'incidentpilot.db').as_posix()}"
     redis_url: str = ""
+
+    @field_validator("database_url")
+    @classmethod
+    def _psycopg_driver(cls, v: str) -> str:
+        """Hosted Postgres URLs (Render, Neon, ...) use postgres:// or postgresql://; use the installed psycopg 3 driver."""
+        for prefix in ("postgres://", "postgresql://"):
+            if v.startswith(prefix):
+                return "postgresql+psycopg://" + v[len(prefix):]
+        return v
 
     # Monitoring loop
     monitoring_enabled: bool = True

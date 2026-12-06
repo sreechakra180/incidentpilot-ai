@@ -1,6 +1,6 @@
 import { Empty, Panel, SourceTag } from "../../components/ui";
 import { usePoll } from "../../hooks/usePoll";
-import { get } from "../../services/api";
+import { API_ORIGIN, get } from "../../services/api";
 import type { InspectionEvidence } from "../../types";
 import { fmtTime, humanize } from "../../utils/format";
 
@@ -27,7 +27,7 @@ export default function MissionEvidence({ missionId }: { missionId: number }) {
               </span>
             </div>
             {e.content && <p className="mt-1 whitespace-pre-wrap text-xs text-mute">{e.content}</p>}
-            {e.frame_url && <img src={`/api${e.frame_url.replace(/^\/api/, "")}`} alt={`Camera frame from the simulated camera twin, mission ${missionId}`}
+            {e.frame_url && <img src={`${API_ORIGIN}/api${e.frame_url.replace(/^\/api/, "")}`} alt={`Camera frame from the simulated camera twin, mission ${missionId}`}
               className="mt-2 max-h-72 rounded border border-rule" />}
           </Panel>
         </li>

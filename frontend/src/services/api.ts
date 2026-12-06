@@ -1,7 +1,9 @@
 import axios, { AxiosError } from "axios";
 
-// Same-origin requests through the Vite / nginx proxy. Integration credentials stay on the server.
-export const api = axios.create({ baseURL: "/api", timeout: 60_000 });
+// Local dev: same-origin through the Vite proxy. Hosted (e.g. Vercel): VITE_API_URL = public backend origin.
+// Only the backend URL is public; integration credentials stay on the server.
+export const API_ORIGIN = ((import.meta.env.VITE_API_URL as string | undefined) ?? "").replace(/\/+$/, "");
+export const api = axios.create({ baseURL: `${API_ORIGIN}/api`, timeout: 60_000 });
 
 const KEY = "incidentpilot.operator_api_key";
 export const operatorKey = {

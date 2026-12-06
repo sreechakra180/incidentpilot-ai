@@ -1,0 +1,46 @@
+# Render Blueprint: FastAPI backend + managed PostgreSQL.
+# Secrets are declared with `sync: false`: Render asks for their values in the dashboard; they are never stored in Git.
+databases:
+  - name: incidentpilot-db
+    plan: free
+    databaseName: incidentpilot
+    user: incidentpilot
+
+services:
+  - type: web
+    name: incidentpilot-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: ENVIRONMENT
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: incidentpilot-db
+          property: connectionString
+      # Comma-separated exact origins, e.g. https://incidentpilot-ai.vercel.app
+      - key: CORS_ORIGINS
+        sync: false
+      - key: CORS_ORIGIN_REGEX
+        sync: false
+      # Guards approve/inject/plan endpoints (sent by the UI as X-API-Key from Settings). Strongly recommended on a public URL.
+      - key: APP_API_KEY
+        generateValue: true
+      - key: OLOSTEP_API_KEY
+        sync: false
+      - key: CYBERWAVE_API_KEY
+        sync: false
+      - key: LLM_API_KEY
+        sync: false
+      - key: CYBERWAVE_CONTROL_MODE
+        value: preview
+      - key: CYBERWAVE_ALLOW_BILLABLE_SIMULATION
+        value: "false"
+      - key: CYBERWAVE_A2A_ENABLED
+        value: "false"
