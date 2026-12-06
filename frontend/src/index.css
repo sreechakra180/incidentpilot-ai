@@ -1,0 +1,38 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Public Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --color-navy-950: #071122;
+  --color-navy-900: #0A1628;
+  --color-navy-850: #0D1C32;
+  --color-navy-800: #0F1F36;
+  --color-navy-700: #152A47;
+  --color-rule: #1D3150;
+  --color-ink: #DCE6F2;
+  --color-mute: #8296B0;
+  --color-faint: #5A6E89;
+  --color-pager: #F2B544;
+  --color-ok: #3CC3A4;
+  --color-warn: #E9A23B;
+  --color-bad: #EF5F5B;
+  --color-info: #6FA8F5;
+}
+
+html { background: var(--color-navy-900); color: var(--color-ink); }
+body { font-family: var(--font-sans); font-feature-settings: "tnum" 1, "cv11" 1; -webkit-font-smoothing: antialiased; }
+::selection { background: #F2B54455; }
+:focus-visible { outline: 2px solid var(--color-pager); outline-offset: 2px; border-radius: 4px; }
+
+/* Simulated data is hatched so it can never be mistaken for a real reading */
+.hatch {
+  background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(130, 150, 176, 0.09) 6px 7px);
+}
+
+/* Flight-progress strip: left notch colour = severity */
+.strip { position: relative; border-left-width: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+.pulse-dot { animation: pulse 1.8s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
