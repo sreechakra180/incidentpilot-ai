@@ -30,17 +30,155 @@ class User(TimestampMixin, Base):
     __tablename__ = "users"
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    email: Mapped[str | None] = mapped_column(String(256), unique=True, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(128))
-    role: Mapped[str] = mapped_column(String(32), default="operator")  # admin | operator | viewer
+    role: Mapped[str] = mapped_column(String(32), default="operator")  # legacy default; org role lives on OrganizationMember
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_super_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     password_hash: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    verification_token_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reset_token_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    reset_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class RefreshToken(TimestampMixin, Base):
+    __tablename__ = "refresh_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    jti: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    family_id: Mapped[str] = mapped_column(String(64), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    organization_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    replaced_by_jti: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class Organization(TimestampMixin, Base):
+    __tablename__ = "organizations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128))
+    slug: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    plan: Mapped[str] = mapped_column(String(32), default="free")
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class OrganizationMember(TimestampMixin, Base):
+    __tablename__ = "organization_members"
+    __table_args__ = (Index("ix_org_member_unique", "organization_id", "user_id", unique=True),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    # super_admin | org_admin | sre_engineer | developer | viewer
+    role: Mapped[str] = mapped_column(String(32), default="sre_engineer")
+    organization: Mapped[Organization] = relationship()
+    user: Mapped[User] = relationship()
+
+
+class Project(TimestampMixin, Base):
+    __tablename__ = "projects"
+    __table_args__ = (Index("ix_project_org_slug", "organization_id", "slug", unique=True),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    slug: Mapped[str] = mapped_column(String(64), index=True)
+    environment: Mapped[str] = mapped_column(String(32), default="production")
+    remediation_mode: Mapped[str] = mapped_column(String(16), default="read_only")  # read_only | enabled
+    organization: Mapped[Organization] = relationship()
+
+
+class Integration(TimestampMixin, Base):
+    __tablename__ = "integrations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)  # prometheus | loki | opentelemetry | github
+    name: Mapped[str] = mapped_column(String(128))
+    config: Mapped[dict] = mapped_column(JSON, default=dict)  # URL, query templates, etc. (never plaintext secrets)
+    secret_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    poll_interval_seconds: Mapped[int] = mapped_column(Integer, default=30)
+    last_status: Mapped[str] = mapped_column(String(32), default="unverified")
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    project: Mapped[Project] = relationship()
+
+
+class IngestionToken(TimestampMixin, Base):
+    __tablename__ = "ingestion_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    token_prefix: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="system")
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    project: Mapped[Project] = relationship()
+
+
+class ConnectedApplication(TimestampMixin, Base):
+    __tablename__ = "connected_applications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(128), index=True)
+    # local_agent | public_url | github_repo
+    connection_type: Mapped[str] = mapped_column(String(32), index=True)
+    environment: Mapped[str] = mapped_column(String(32), default="production")
+    runtime: Mapped[str] = mapped_column(String(64), default="python")
+    health_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    check_interval_seconds: Mapped[int] = mapped_column(Integer, default=30)
+    repo_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending")  # pending | connected | degraded | down
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    project: Mapped[Project] = relationship()
+
+
+class AgentEnrollmentToken(TimestampMixin, Base):
+    __tablename__ = "agent_enrollment_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    token_prefix: Mapped[str] = mapped_column(String(16))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    application_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64), default="system")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AgentRegistration(TimestampMixin, Base):
+    __tablename__ = "agent_registrations"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    application_id: Mapped[int | None] = mapped_column(ForeignKey("connected_applications.id", ondelete="SET NULL"), nullable=True)
+    agent_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    hostname: Mapped[str] = mapped_column(String(128))
+    os_platform: Mapped[str] = mapped_column(String(64))
+    agent_version: Mapped[str] = mapped_column(String(32), default="0.1.0")
+    status: Mapped[str] = mapped_column(String(16), default="online")  # online | offline | revoked
+    last_heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    monitored_processes: Mapped[list] = mapped_column(JSON, default=list)
+    monitored_log_paths: Mapped[list] = mapped_column(JSON, default=list)
 
 
 class Service(TimestampMixin, Base):
     __tablename__ = "services"
+    __table_args__ = (Index("ix_service_project_name", "project_id", "name", unique=True),)
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True)
+    name: Mapped[str] = mapped_column(String(64), index=True)
     display_name: Mapped[str] = mapped_column(String(128))
-    kind: Mapped[str] = mapped_column(String(32))  # api | database | cache | platform
+    kind: Mapped[str] = mapped_column(String(32))  # api | database | cache | platform | facility
     environment: Mapped[str] = mapped_column(String(32), default="demo")
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
     version: Mapped[str] = mapped_column(String(32), default="1.0.0")
@@ -80,16 +218,38 @@ class LogRecord(Base):
     service: Mapped[Service] = relationship()
 
 
+class TraceRecord(Base):
+    __tablename__ = "trace_records"
+    __table_args__ = (Index("ix_trace_project_ts", "project_id", "timestamp"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True)
+    service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"), index=True)
+    trace_id: Mapped[str] = mapped_column(String(64), index=True)
+    span_id: Mapped[str] = mapped_column(String(32))
+    parent_span_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    operation: Mapped[str] = mapped_column(String(256))
+    duration_ms: Mapped[float] = mapped_column(Float, default=0.0)
+    status: Mapped[str] = mapped_column(String(16), default="ok")  # ok | error
+    timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    attributes: Mapped[dict] = mapped_column(JSON, default=dict)
+    service: Mapped[Service] = relationship()
+
+
 class Deployment(Base):
     __tablename__ = "deployments"
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True)
     service_id: Mapped[int] = mapped_column(ForeignKey("services.id", ondelete="CASCADE"), index=True)
-    version: Mapped[str] = mapped_column(String(32))
-    previous_version: Mapped[str | None] = mapped_column(String(32))
+    version: Mapped[str] = mapped_column(String(64))
+    previous_version: Mapped[str | None] = mapped_column(String(64))
+    commit_sha: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    branch: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    environment: Mapped[str] = mapped_column(String(32), default="production")
     deployed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     deployed_by: Mapped[str] = mapped_column(String(64), default="ci-pipeline")
     change_summary: Mapped[str] = mapped_column(Text, default="")
-    status: Mapped[str] = mapped_column(String(16), default="active")  # active | rolled_back | superseded
+    status: Mapped[str] = mapped_column(String(16), default="active")  # active | rolled_back | superseded | failed
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=True)
     service: Mapped[Service] = relationship()
 
@@ -97,6 +257,8 @@ class Deployment(Base):
 class Incident(TimestampMixin, Base):
     __tablename__ = "incidents"
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True, nullable=True)
     key: Mapped[str] = mapped_column(String(32), unique=True, index=True)  # INC-0001
     title: Mapped[str] = mapped_column(String(256))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -243,6 +405,8 @@ class RecoveryVerification(Base):
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     id: Mapped[int] = mapped_column(primary_key=True)
+    organization_id: Mapped[int | None] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True, nullable=True)
+    project_id: Mapped[int | None] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), index=True, nullable=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     actor: Mapped[str] = mapped_column(String(64))  # user name or agent name
     action: Mapped[str] = mapped_column(String(64), index=True)

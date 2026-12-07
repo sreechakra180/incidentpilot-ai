@@ -1,13 +1,13 @@
-import { BookOpen, FileSearch, RefreshCw, Search, Sparkles } from "lucide-react";
+import { BookOpen, RefreshCw, Search, Sparkles } from "lucide-react";
 import { useNavigate, useParams } from "react-router-dom";
 import ActionCard from "../components/ActionCard";
 import StageTrack from "../components/StageTrack";
-import { Button, Empty, ErrorNote, KV, Loading, PageHeader, Panel, Section, SeverityBadge, SourceTag, StatusText } from "../components/ui";
+import { Button, Empty, ErrorNote, Loading, PageHeader, Panel, Section, SeverityBadge, SourceTag } from "../components/ui";
 import { useToast } from "../context/ToastContext";
 import { usePoll } from "../hooks/usePoll";
 import { errorMessage, get, operatorName, post } from "../services/api";
 import type { Evidence, Hypothesis, Incident, IncidentDetail } from "../types";
-import { ago, fmtTime, humanize, num, pct } from "../utils/format";
+import { ago, humanize, pct } from "../utils/format";
 
 export default function Investigation() {
   const { id } = useParams();
@@ -86,8 +86,7 @@ export function IncidentInvestigation({ id }: { id: string }) {
         </div>
       </Panel>
 
-      <div className="grid gap-6 2xl:grid-cols-[1fr_24rem]">
-        <div className="flex min-w-0 flex-col gap-6">
+      <div className="flex min-w-0 flex-col gap-6">
           <Section title="Findings" aside={rep && (rep.llm_used ? <SourceTag source="llm" label={`Written by ${rep.llm_model}`} /> : <SourceTag source="ml" label="Deterministic report" />)}>
             {rep ? (
               <Panel className="p-4">
@@ -156,68 +155,6 @@ export function IncidentInvestigation({ id }: { id: string }) {
             {d.actions.length ? <div className="flex flex-col gap-2">{d.actions.map((a) => <ActionCard key={a.id} action={a} onChange={refresh} />)}</div>
               : <p className="text-sm text-mute">No actions proposed yet.</p>}
           </Section>
-        </div>
-
-        <div className="flex flex-col gap-6">
-          <Section title="Agent timeline">
-            <Panel className="p-3">
-              <ol className="relative flex flex-col gap-3 border-l border-rule pl-4">
-                {(d.stage_log ?? []).slice(-14).map((s, i) => (
-                  <li key={i} className="text-xs">
-                    <span className="absolute -left-[5px] mt-1 size-2.5 rounded-full border border-navy-800 bg-info" aria-hidden />
-                    <p className="font-medium text-ink">{humanize(s.stage)} <span className="font-normal text-faint">{fmtTime(s.at)}</span></p>
-                    <p className="text-mute">{s.message}</p>
-                    <p className="text-faint">{humanize(s.agent)}</p>
-                  </li>
-                ))}
-              </ol>
-            </Panel>
-          </Section>
-          {d.anomalies.length > 0 && (
-            <Section title="ML anomalies linked" aside={<SourceTag source="ml" />}>
-              <Panel className="p-3">
-                <KV rows={[
-                  ["Count", d.anomalies.length],
-                  ["Services", [...new Set(d.anomalies.map((a) => a.service))].join(", ")],
-                  ["Peak score", num(Math.max(...d.anomalies.map((a) => a.score)), 3)],
-                  ["Category", humanize(d.anomalies.at(-1)!.category)],
-                  ["Top features", Object.entries(d.anomalies.at(-1)!.contributing_features).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 3).map(([f, z]) => `${f} (z ${num(z)})`).join(", ")],
-                ]} />
-              </Panel>
-            </Section>
-          )}
-          {rep && rep.security_findings.length > 0 && (
-            <Section title="Security review">
-              <Panel className="divide-y divide-rule">
-                {rep.security_findings.map((f, i) => (
-                  <div key={i} className="p-3 text-xs"><p className="text-sm font-medium">{f.title}</p><p className="text-mute">{f.detail}</p></div>
-                ))}
-              </Panel>
-            </Section>
-          )}
-          {rep && rep.notes.length > 0 && (
-            <Section title="Agent notes">
-              <Panel className="p-3"><ul className="flex list-disc flex-col gap-1 pl-4 text-xs text-mute">{rep.notes.map((n, i) => <li key={i}>{n}</li>)}</ul></Panel>
-            </Section>
-          )}
-          {d.verifications.length > 0 && (
-            <Section title="Recovery checks">
-              <Panel className="p-3 text-sm"><StatusText status={d.verifications[0].recovered ? "resolved" : "failed"} /><p className="mt-1 text-xs text-mute">{d.verifications[0].details}</p></Panel>
-            </Section>
-          )}
-          {d.research.length > 0 && (
-            <Section title="Olostep calls" aside={<FileSearch size={14} className="text-mute" />}>
-              <Panel className="divide-y divide-rule">
-                {d.research.slice(0, 8).map((r) => (
-                  <div key={r.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
-                    <span className="min-w-0 truncate" title={r.query}>{humanize(r.operation)}: {r.query}</span>
-                    <StatusText status={r.status === "success" ? "completed" : r.status === "error" ? "failed" : r.status} />
-                  </div>
-                ))}
-              </Panel>
-            </Section>
-          )}
-        </div>
       </div>
     </div>
   );

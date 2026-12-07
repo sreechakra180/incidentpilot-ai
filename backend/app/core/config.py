@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     cors_origin_regex: str = ""  # e.g. https://incidentpilot-.*\.vercel\.app for Vercel preview URLs
     # Optional shared secret required on mutating endpoints (approve/execute). Empty = disabled.
     app_api_key: str = ""
+    # SaaS Auth & Multi-tenancy
+    jwt_secret: str = "dev-only-change-in-production-incidentpilot-secret"
+    jwt_access_minutes: int = 60
+    jwt_refresh_days: int = 7
+    auth_required: bool = False  # Set true in multi-tenant production to require JWT on all API routes
+    ingestion_rate_limit_per_min: int = 120
 
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'incidentpilot.db').as_posix()}"
     redis_url: str = ""
@@ -52,7 +58,7 @@ class Settings(BaseSettings):
 
     # LLM (optional; agents work deterministically without it)
     anthropic_api_key: str = Field(default="", validation_alias=AliasChoices("ANTHROPIC_API_KEY", "LLM_API_KEY"))
-    llm_model: str = "claude-opus-5-5"
+    llm_model: str = "claude-sonnet-4-20250514"
     llm_timeout_seconds: float = 45.0
 
     # Cyberwave (Physical Infrastructure Intelligence). Separate credential from Olostep / LLM.

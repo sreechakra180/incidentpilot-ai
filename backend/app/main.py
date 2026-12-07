@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
-from app.api.routes import cyberwave, incidents, ml, monitoring, olostep, physical
+from app.api.routes import apps, auth, cyberwave, incidents, ingest, ml, monitoring, olostep, orgs, physical
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
 from app.core.tracing import configure_tracing
@@ -47,8 +47,16 @@ async def lifespan(_: FastAPI):
     monitoring_engine.bootstrap()
     if settings.monitoring_enabled:
         monitoring_engine.start()
-    log.info("IncidentPilot AI started (demo_mode=%s, olostep=%s, cyberwave=%s, llm=%s)", settings.demo_mode,
-             settings.olostep_configured, settings.cyberwave_configured, settings.llm_configured)
+    if settings.environment == "production":
+        if "dev-only" in settings.jwt_secret:
+            log.warning("SECURITY WARNING: JWT_SECRET is still using the default dev secret in production!")
+        if not settings.auth_required:
+            log.warning("SECURITY WARNING: AUTH_REQUIRED=false in production; set AUTH_REQUIRED=true.")
+        if settings.demo_mode:
+            log.warning("CONFIG WARNING: DEMO_MODE=true in production; set DEMO_MODE=false for real customer telemetry.")
+    log.info("IncidentPilot AI started (demo_mode=%s, auth_required=%s, olostep=%s, cyberwave=%s, llm=%s)",
+             settings.demo_mode, settings.auth_required, settings.olostep_configured,
+             settings.cyberwave_configured, settings.llm_configured)
     yield
     await monitoring_engine.stop()
 
@@ -57,7 +65,8 @@ app = FastAPI(title="IncidentPilot AI", version=monitoring.APP_VERSION,
               description="Autonomous AI SRE & intelligent incident response platform", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origin_list,
                    allow_origin_regex=settings.cors_origin_regex or None, allow_credentials=False,
-                   allow_methods=["GET", "POST"], allow_headers=["Content-Type", "X-API-Key"])
+                   allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                   allow_headers=["Content-Type", "X-API-Key", "Authorization", "X-Org-Id", "X-Ingestion-Token"])
 configure_tracing(app, settings.otel_exporter_otlp_endpoint)
 
 
@@ -114,7 +123,7 @@ async def unhandled(_: Request, exc: Exception):
     return _err(500, "internal_error", "Internal server error")
 
 
-for r in (monitoring.router, incidents.router, olostep.router, ml.router, cyberwave.router, physical.router):
+for r in (auth.router, orgs.router, apps.router, ingest.router, monitoring.router, incidents.router, olostep.router, ml.router, cyberwave.router, physical.router):
     app.include_router(r)
 
 

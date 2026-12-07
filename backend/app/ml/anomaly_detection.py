@@ -137,7 +137,7 @@ class ModelRegistry:
         self.lock = threading.Lock()
 
     def get(self, service: str) -> ServiceAnomalyModel | None:
-        return self.models.get(service)
+        return self.models.get(service) or self.load(service)
 
     def train(self, service: str, rows: list[dict], stamps: list[datetime], source: str) -> ServiceAnomalyModel:
         if len(rows) < 30:
@@ -147,13 +147,15 @@ class ModelRegistry:
             self.models[service] = model
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            joblib.dump(model, self.dir / f"{service}.joblib")
+            safe_name = service.replace(":", "_").replace("/", "_")
+            joblib.dump(model, self.dir / f"{safe_name}.joblib")
         except Exception:
             pass
         return model
 
     def load(self, service: str) -> ServiceAnomalyModel | None:
-        path = self.dir / f"{service}.joblib"
+        safe_name = service.replace(":", "_").replace("/", "_")
+        path = self.dir / f"{safe_name}.joblib"
         if path.exists():
             try:
                 model = joblib.load(path)

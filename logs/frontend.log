@@ -1,0 +1,131 @@
+
+> incidentpilot-frontend@1.0.0 dev
+> vite --host 0.0.0.0 --port 5173
+
+
+  [32m[1mVITE[22m v8.4.1[39m  [2mready in [0m[1m514[22m[2m[0m ms[22m
+
+  [32m➜[39m  [1mLocal[22m:   [36mhttp://localhost:[1m5173[22m/[39m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://172.30.144.1:[1m5173[22m/[39m  [2mvEthernet (WSL (Hyp…[22m
+  [32m➜[39m  [1mNetwork[22m: [36mhttp://10.42.180.47:[1m5173[22m/[39m  [2mWi-Fi[22m
+[2m[32m  ➜[39m[22m[2m  press [22m[1mh + enter[22m[2m to show help[22m
+[2m8:43:22 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 3 more[22m
+[2m8:43:56 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/App.tsx, /src/index.css[22m
+[2m8:43:56 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m8:44:11 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m8:44:24 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m8:44:32 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:01:24 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Auth.tsx[22m
+[2m9:01:24 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:01:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Incidents.tsx[22m
+[2m9:01:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m9:01:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/App.tsx, /src/index.css[22m
+[2m9:02:44 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:10:56 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Settings.tsx[22m
+[2m9:11:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:11:18 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:16:46 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Connections.tsx[22m
+[2m9:17:20 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:17:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:17:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/ui.tsx[22m
+[2m9:17:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [33mhmr invalidate [39m[2m/src/components/ui.tsx[22m Could not Fast Refresh (export "ChartCard" added)
+[2m9:17:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/NotFound.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 14 more[22m
+[2m9:18:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m9:18:38 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/App.tsx, /src/index.css[22m
+[2m9:18:38 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m9:18:38 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:18:50 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Auth.tsx[22m
+[2m9:19:30 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Connections.tsx[22m
+[2m9:19:30 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/AppMonitor.tsx[22m
+[2m9:20:25 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Overview.tsx[22m
+[2m9:20:26 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Incidents.tsx[22m
+[2m9:20:26 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Settings.tsx[22m
+[2m9:20:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:20:42 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/ui.tsx[22m
+[2m9:20:42 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [33mhmr invalidate [39m[2m/src/components/ui.tsx[22m Could not Fast Refresh ("severityBorder" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m9:20:42 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/NotFound.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 14 more[22m
+[2m9:20:48 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Incidents.tsx[22m
+[2m9:20:52 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:23:48 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/App.tsx, /src/index.css[22m
+[2m9:23:48 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:26:14 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Connections.tsx[22m
+[2m9:26:15 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:26:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Connections.tsx[22m
+[2m9:26:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:28:24 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Settings.tsx[22m
+[2m9:29:38 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:33:11 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:41:06 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/App.tsx, /src/index.css[22m
+[2m9:41:07 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Onboarding.tsx[22m
+[2m9:41:20 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mpage reload [39m[2mtsconfig.tsbuildinfo[22m
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/components/ui.tsx, /src/components/ActionCard.tsx and 7 more[22m
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Overview.tsx[22m
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/AppMonitor.tsx[22m
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [33mhmr invalidate [39m[2m/src/components/ui.tsx[22m Could not Fast Refresh ("severityBorder" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/NotFound.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 14 more[22m
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [33mhmr invalidate [39m[2m/src/components/MetricChart.tsx[22m Could not Fast Refresh ("SERIES_COLORS" export is incompatible). Learn more at https://github.com/vitejs/vite-plugin-react/tree/main/packages/plugin-react#consistent-components-exports
+[2m9:43:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/Infrastructure.tsx, /src/pages/physical/PhysicalInfrastructure.tsx[22m
+[2m9:44:07 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m9:57:37 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Connections.tsx[22m
+[2m9:57:46 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:00:08 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 13 more[22m
+[2m10:00:14 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:01:23 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:01:36 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:05:06 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:05:06 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:05:25 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:06:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/pages/Team.tsx, /src/index.css[22m
+[2m10:06:52 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:07:47 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:07:53 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:08:56 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:09:13 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:10:53 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:11:03 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:11:50 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:11:51 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:12:16 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:12:33 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:12:51 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:14:38 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:15:07 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:15:08 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:16:29 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m10:17:05 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Auth.tsx[22m
+[2m10:17:58 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:20:29 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx, /src/pages/Investigation.tsx, /src/pages/Incidents.tsx, /src/pages/Infrastructure.tsx, /src/pages/Verification.tsx, /src/pages/Overview.tsx, /src/pages/physical/CyberwaveOverview.tsx, /src/pages/Olostep.tsx, /src/pages/Remediation.tsx, /src/pages/physical/RobotInspection.tsx, /src/pages/physical/PhysicalInfrastructure.tsx, /src/pages/physical/PhysicalInvestigation.tsx, /src/pages/physical/InspectionHistory.tsx, /src/pages/Settings.tsx and 13 more[22m
+[2m10:20:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:22:09 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/LandingNavbar.tsx[22m
+[2m10:22:09 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/HeroSection.tsx[22m
+[2m10:22:09 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/IncidentWorkflowAnimation.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/HowItWorks.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/ProductPreview.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/SecuritySection.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/FinalCTA.tsx[22m
+[2m10:22:10 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/LandingFooter.tsx[22m
+[2m10:22:15 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/LandingNavbar.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/HeroSection.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/IncidentWorkflowAnimation.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/HowItWorks.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/ProductPreview.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/SecuritySection.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/FinalCTA.tsx[22m
+[2m10:23:45 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/LandingFooter.tsx[22m
+[2m10:23:50 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:44:22 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m10:44:22 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/LandingNavbar.tsx[22m
+[2m10:44:22 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/components/landing/HeroSection.tsx[22m
+[2m10:44:30 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:44:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Welcome.tsx[22m
+[2m10:44:59 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:51:48 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m10:51:54 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m10:52:15 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/layouts/AppLayout.tsx[22m
+[2m11:03:05 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Remediation.tsx[22m
+[2m11:03:25 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m
+[2m11:04:32 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css, /src/pages/Investigation.tsx[22m
+[2m11:04:51 am[22m [36m[1m[vite][22m[39m [90m[2m(client)[22m[39m [32mhmr update [39m[2m/src/index.css[22m

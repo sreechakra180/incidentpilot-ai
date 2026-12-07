@@ -1,4 +1,4 @@
-# Render Blueprint: FastAPI backend + managed PostgreSQL.
+# Render Blueprint: FastAPI backend + managed PostgreSQL + Render Key Value (Redis) + React/Vite static frontend.
 # Secrets are declared with `sync: false`: Render asks for their values in the dashboard; they are never stored in Git.
 databases:
   - name: incidentpilot-db
@@ -7,12 +7,18 @@ databases:
     user: incidentpilot
 
 services:
+  - type: keyvalue
+    name: incidentpilot-redis
+    plan: free
+    ipAllowList: []
+
   - type: web
     name: incidentpilot-api
     runtime: python
     plan: free
     rootDir: backend
     buildCommand: pip install -r requirements.txt
+    preDeployCommand: alembic upgrade head
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
@@ -20,23 +26,51 @@ services:
         value: 3.11.9
       - key: ENVIRONMENT
         value: production
+      - key: DEMO_MODE
+        value: "false"
+      - key: AUTH_REQUIRED
+        value: "true"
+      - key: JWT_SECRET
+        generateValue: true
       - key: DATABASE_URL
         fromDatabase:
           name: incidentpilot-db
           property: connectionString
-      # Comma-separated exact origins, e.g. https://incidentpilot-ai.vercel.app
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: incidentpilot-redis
+          property: connectionString
+      # Comma-separated exact origins if using a custom domain (optional when CORS_ORIGIN_REGEX matches Render)
       - key: CORS_ORIGINS
         sync: false
       - key: CORS_ORIGIN_REGEX
-        sync: false
-      # Guards approve/inject/plan endpoints (sent by the UI as X-API-Key from Settings). Strongly recommended on a public URL.
+        value: ^https://incidentpilot-web.*\.onrender\.com$
+      - key: FRONTEND_URL
+        fromService:
+          type: web
+          name: incidentpilot-web
+          property: host
+      # Guards approve/inject/plan endpoints (sent by the UI as X-API-Key). Strongly recommended on a public URL.
       - key: APP_API_KEY
         generateValue: true
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: LLM_MODEL
+        value: claude-sonnet-4-20250514
       - key: OLOSTEP_API_KEY
         sync: false
-      - key: CYBERWAVE_API_KEY
+      - key: SMTP_HOST
         sync: false
-      - key: LLM_API_KEY
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: CYBERWAVE_API_KEY
         sync: false
       - key: CYBERWAVE_CONTROL_MODE
         value: preview
@@ -44,3 +78,20 @@ services:
         value: "false"
       - key: CYBERWAVE_A2A_ENABLED
         value: "false"
+
+  - type: web
+    name: incidentpilot-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_URL
+        fromService:
+          type: web
+          name: incidentpilot-api
+          property: host
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

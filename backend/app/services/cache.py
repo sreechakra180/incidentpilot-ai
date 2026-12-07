@@ -17,20 +17,36 @@ class Cache:
         self._lock = threading.Lock()
         self._redis = None
         self._redis_ok = False
-        url = get_settings().redis_url
-        if url:
-            try:
-                import redis
+        self._url = get_settings().redis_url.strip()
+        if self._url:
+            self._connect()
 
-                self._redis = redis.Redis.from_url(url, socket_timeout=2, socket_connect_timeout=2)
-                self._redis.ping()
-                self._redis_ok = True
-            except Exception as exc:  # fall back to memory
-                log.warning("Redis unavailable, using in-memory cache: %s", exc)
+    def _connect(self) -> bool:
+        try:
+            import redis
+
+            kwargs: dict = {
+                "socket_timeout": 2,
+                "socket_connect_timeout": 2,
+                "retry_on_timeout": True,
+                "health_check_interval": 30,
+            }
+            self._redis = redis.Redis.from_url(self._url, **kwargs)
+            self._redis.ping()
+            self._redis_ok = True
+            return True
+        except Exception as exc:  # fall back to memory
+            self._redis_ok = False
+            log.warning("Redis unavailable, using in-memory cache: %s", exc)
+            return False
 
     def status(self) -> str:
-        if not self._redis:
+        if not self._url:
             return "not_configured"
+        if not self._redis:
+            self._connect()
+        if not self._redis:
+            return "down"
         try:
             self._redis.ping()
             self._redis_ok = True

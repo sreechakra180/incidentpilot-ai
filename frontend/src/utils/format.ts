@@ -1,7 +1,11 @@
+const parseUtc = (s: string) => new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z");
+
 export const fmtTime = (s?: string | null) =>
-  s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "—";
+  s ? parseUtc(s).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "—";
+export const fmtMinute = (s?: string | null) =>
+  s ? parseUtc(s).toLocaleTimeString("en-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
 export const fmtDateTime = (s?: string | null) =>
-  s ? new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
+  s ? parseUtc(s).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "—";
 export const ago = (s?: string | null) => {
   if (!s) return "—";
   const t = new Date(s.endsWith("Z") || s.includes("+") ? s : s + "Z").getTime();

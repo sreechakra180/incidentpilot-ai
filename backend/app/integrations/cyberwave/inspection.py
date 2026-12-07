@@ -1,7 +1,8 @@
 """AI-assisted, simulation-first robot inspection workflow.
 
-plan    → templated instruction (allow-listed, bounded distance) → cw.agents.control.plan(..., mode)
-          (plan() never executes anything) → mission `awaiting_approval`
+plan    → templated instruction (allow-listed, bounded distance) + numeric target computed by IncidentPilot
+          (current twin position ± distance on x) → cw.agents.control.resolve_route("navigation", inputs={"position"})
+          (deterministic, no LLM, never executes) → only a bounded `goto` action is kept → `awaiting_approval`
 approve → human decision recorded (approval_status, approved_by) → audit
 execute → re-check safety → record twin position → cw.control.dispatch(ONE action, confirmed=True, mode)
           → cw.actions.wait → record twin position again → motion verified only if the measured
@@ -84,15 +85,22 @@ def plan_mission(asset_key: str, incident_id: int | None, actor: str, distance_m
         ready = simulation.readiness(env["uuid"], robot["uuid"])
         plan = {"readiness": ready}
         if channel == "control_agent":
-            cw_plan = cyberwave.call("control.plan", lambda cw: cw.agents.control.plan(
-                env["uuid"], instruction, twin_uuid=robot["uuid"], mode=mode))
-            actions = cw_plan.get("dispatchable_actions") or []
-            plan.update({"summary": cw_plan.get("summary"), "warnings": cw_plan.get("warnings", []),
+            start = telemetry.twin_state(robot["uuid"])["position"]
+            target = bounded_target(start, distance_m)
+            cw_plan = cyberwave.call("control.resolve_route", lambda cw: cw.agents.control.resolve_route(
+                env["uuid"], "navigation", robot["uuid"], inputs={"position": target}, mode=mode))
+            offered = cw_plan.get("dispatchable_actions") or []
+            actions = [a for a in offered if is_bounded_goto(a, start, distance_m)]
+            plan.update({"planner": "cyberwave_route_resolver (deterministic, no LLM)",
+                         "summary": f"Navigate robot twin from ({start['x']:.2f}, {start['y']:.2f}) to "
+                                    f"({target[0]:.2f}, {target[1]:.2f}): {distance_m:.1f} m straight line.",
+                         "start_position": start, "target_position": target,
+                         "warnings": cw_plan.get("warnings", []),
                          "missing_requirements": cw_plan.get("missing_requirements", []),
                          "requires_confirmation": cw_plan.get("requires_confirmation"),
                          "readiness_reported": cw_plan.get("readiness"), "plan_id": cw_plan.get("plan_id"),
                          "dispatchable_actions": actions[:1],  # IncidentPilot dispatches at most ONE action
-                         "actions_offered": len(actions)})
+                         "actions_offered": len(offered)})
         else:
             plan.update({"summary": "A2A task: Cyberwave plans and dispatches after approval.",
                          "store_id": (env.get("slug") or env["uuid"]).split("/")[-1]})
@@ -109,11 +117,27 @@ def plan_mission(asset_key: str, incident_id: int | None, actor: str, distance_m
         if blocked:
             m.error = "Cyberwave plan has no dispatchable action or reports missing requirements"
         _hist(m, "planned", status=m.status, environment=env["name"], robot=robot["name"])
-        _evidence(db, m, "plan", "platform_response", "Cyberwave control-agent plan" if channel == "control_agent" else "A2A plan",
+        _evidence(db, m, "plan", "platform_response", "Cyberwave navigation route plan" if channel == "control_agent" else "A2A plan",
                   str(plan.get("summary") or ""), data={k: v for k, v in plan.items() if k != "readiness"})
         audit(db, "cyberwave", "inspection.plan_ready" if not blocked else "inspection.blocked", "inspection_mission", m.id,
               incident_id=m.incident_id)
     return mission_id
+
+
+def bounded_target(start: dict, distance_m: float) -> list[float]:
+    """Target on the x axis, moving back toward the origin so repeated demos stay in a small area."""
+    x, y, z = (float(start.get(k) or 0.0) for k in ("x", "y", "z"))
+    return [x - distance_m if x > distance_m / 2 else x + distance_m, y, z]
+
+
+def is_bounded_goto(action: dict, start: dict, distance_m: float) -> bool:
+    """Accept only a navigation `goto` whose target lies within distance_m of the start position."""
+    payload = action.get("payload") or {}
+    pos = payload.get("position")
+    if action.get("kind") != "navigation_command" or payload.get("command") != "goto" or not isinstance(pos, list) or len(pos) < 2:
+        return False
+    d = telemetry.distance(start, {"x": pos[0], "y": pos[1], "z": pos[2] if len(pos) > 2 else start.get("z")})
+    return d is not None and d <= distance_m + 0.01
 
 
 def _block(mission_id: int, reason: str, data: dict) -> int:

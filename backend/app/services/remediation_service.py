@@ -1,7 +1,8 @@
 """Safe remediation framework.
 
 * Only actions in ACTION_CATALOG can be proposed or executed (allow-list).
-* Parameters are validated; targets must be SIMULATED demo services.
+* Parameters are validated; targets must be SIMULATED demo services (or, for facility actions, the
+  simulated demo facility — IncidentPilot controls no real cooling hardware).
 * Execution requires an `approved` ApprovalRecord from a human.
 * No shell commands; nothing produced by an LLM is ever executed.
 """
@@ -43,6 +44,13 @@ ACTION_CATALOG: dict[str, dict] = {
         "impact": "Read-only: reports pool configuration and current usage. No change to the system.",
         "params": {},
     },
+    "restore_cooling": {
+        "title": "Restore cooling in {service} (simulated CRAC unit)", "risk_level": "medium", "mutating": True,
+        "target_kind": "facility",
+        "impact": "SIMULATED: returns the demo CRAC unit to normal output in the physical-telemetry simulator. "
+                  "In a real data centre this is an on-site technician task; no real hardware is controlled.",
+        "params": {},
+    },
     "config_recommendation": {
         "title": "Record configuration recommendation for {service}", "risk_level": "low", "mutating": False,
         "impact": "No change is applied. The recommendation is recorded for the service owners to review.",
@@ -64,7 +72,10 @@ def validate_action(db: Session, action_type: str, target: str, params: dict) ->
         raise RemediationError(f"unknown service '{target}'")
     if spec["mutating"] and not svc.is_simulated:
         raise RemediationError(f"'{target}' is a real service; automated changes are only allowed on simulated demo services")
-    if spec["mutating"] and target not in simulator.services:
+    if spec.get("target_kind"):
+        if svc.kind != spec["target_kind"]:
+            raise RemediationError(f"'{action_type}' applies only to a simulated {spec['target_kind']}")
+    elif spec["mutating"] and target not in simulator.services:
         raise RemediationError(f"'{target}' is not a deployable workload; '{action_type}' does not apply to it")
     clean = {}
     for name, rule in spec["params"].items():
@@ -191,6 +202,11 @@ def _apply(atype: str, target: str, params: dict) -> dict:
             res = {"service_pool": {k: cfg.get(k) for k in ("pool_size", "max_overflow", "pool_timeout_s")},
                    "replicas": svc.replicas, "max_app_connections": pool * svc.replicas, "databases": db_cfg,
                    "note": "Read-only inspection; no change applied."}
+        elif atype == "restore_cooling":
+            from app.services.physical_service import physical_collector
+
+            res = {"cooling_restored": physical_collector.restore(), "simulated": True,
+                   "note": "Simulated CRAC unit restored in the demo physical simulator; no real hardware controlled."}
         elif atype == "config_recommendation":
             res = {"recorded": True, "recommendation": params["recommendation"], "note": "No change applied."}
         else:  # unreachable: validated against the allow-list

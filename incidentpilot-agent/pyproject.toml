@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "incidentpilot-agent"
+version = "0.1.0"
+description = "Lightweight, privacy-preserving local application monitoring agent for IncidentPilot AI"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "IncidentPilot AI" }]
+requires-python = ">=3.10"
+keywords = ["sre", "monitoring", "observability", "incident-response", "telemetry", "agent"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Monitoring",
+]
+dependencies = [
+  "httpx>=0.27.0",
+  "psutil>=6.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/sreechakra180/incidentpilot-ai"
+Documentation = "https://github.com/sreechakra180/incidentpilot-ai/blob/main/INTEGRATION_GUIDE.md"
+Repository = "https://github.com/sreechakra180/incidentpilot-ai"
+
+[project.scripts]
+incidentpilot = "incidentpilot.cli:main"
+
+[tool.setuptools]
+packages = ["incidentpilot"]

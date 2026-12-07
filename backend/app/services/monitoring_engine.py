@@ -50,17 +50,27 @@ class MonitoringEngine:
     # ---------------- bootstrap ----------------
     def bootstrap(self) -> None:
         s = get_settings()
+        from app.database.models import Organization, Project
+
         with session_scope() as db:
+            org = db.scalar(select(Organization).where(Organization.slug == "demo"))
+            proj = db.scalar(select(Project).where(Project.organization_id == org.id, Project.slug == "default")) if org else None
+            org_id = org.id if org else None
+            proj_id = proj.id if proj else None
             existing = {sv.name for sv in db.scalars(select(Service))}
             for p in PROFILES.values():
                 if p.name not in existing:
-                    db.add(Service(name=p.name, display_name=p.display_name, kind=p.kind, environment="demo",
-                                   is_simulated=True, version=p.version, replicas=p.replicas, config=p.config,
-                                   dependencies=p.dependencies))
+                    db.add(Service(organization_id=org_id, project_id=proj_id, name=p.name, display_name=p.display_name,
+                                   kind=p.kind, environment="demo", is_simulated=True, version=p.version,
+                                   replicas=p.replicas, config=p.config, dependencies=p.dependencies))
             if REAL_SERVICE_NAME not in existing:
-                db.add(Service(name=REAL_SERVICE_NAME, display_name="IncidentPilot Backend (real host)", kind="platform",
+                db.add(Service(organization_id=org_id, project_id=proj_id, name=REAL_SERVICE_NAME,
+                               display_name="IncidentPilot Backend (real host)", kind="platform",
                                environment=s.environment, is_simulated=False, version="1.0.0", replicas=1,
                                config={"runtime": "Python / FastAPI"}, dependencies=[]))
+            for sv in db.scalars(select(Service).where(Service.organization_id.is_(None))):
+                sv.organization_id = org_id
+                sv.project_id = proj_id
             if not db.scalar(select(User).where(User.username == "oncall")):
                 db.add(User(username="oncall", full_name="On-call Engineer", role="operator"))
                 db.add(User(username="admin", full_name="Platform Admin", role="admin"))
@@ -98,12 +108,15 @@ class MonitoringEngine:
                 batch: list[tuple[Service, dict, bool]] = []
                 if s.demo_mode:
                     for item in simulator.step(now):
-                        svc = services[item["service"]]
+                        svc = services.get(item["service"])
+                        if not svc:
+                            continue
                         store_logs(db, svc, item["logs"], now, simulated=True)
                         batch.append((svc, item["sample"], True))
                 pool = db_engine.pool
                 db_conns = float(pool.checkedout()) if hasattr(pool, "checkedout") else None
-                batch.append((services[REAL_SERVICE_NAME], self.host.collect(db_conns), False))
+                if REAL_SERVICE_NAME in services:
+                    batch.append((services[REAL_SERVICE_NAME], self.host.collect(db_conns), False))
 
                 for svc, sample, simulated in batch:
                     m = MetricSample(service_id=svc.id, timestamp=now, is_simulated=simulated, **sample)

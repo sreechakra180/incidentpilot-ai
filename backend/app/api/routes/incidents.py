@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import background, get_db, not_found, require_api_key
+from app.core.security import Principal, get_principal, require_role
 from app.database.models import (
     Anomaly,
     ApprovalRecord,
@@ -26,9 +27,9 @@ from app.services.audit_service import audit
 router = APIRouter(prefix="/api", tags=["incidents"])
 
 
-def _incident(db: Session, incident_id: int) -> Incident:
+def _incident(db: Session, incident_id: int, org_id: int | None = None) -> Incident:
     inc = db.get(Incident, incident_id)
-    if not inc:
+    if not inc or (org_id is not None and inc.organization_id is not None and inc.organization_id != org_id):
         raise not_found("incident")
     return inc
 
@@ -40,21 +41,24 @@ def _action_dict(db: Session, a: RemediationAction) -> dict:
 
 @router.get("/incidents")
 def list_incidents(status: str | None = None, severity: str | None = None, category: str | None = None,
-                   limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db)):
-    stmt = select(Incident).order_by(Incident.detected_at.desc()).limit(limit)
+                   project_id: int | None = None, limit: int = Query(100, ge=1, le=500),
+                   principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    stmt = select(Incident).where(Incident.organization_id == principal.organization_id).order_by(Incident.detected_at.desc()).limit(limit)
+    if project_id is not None:
+        stmt = stmt.where(Incident.project_id == project_id)
     if status:
         stmt = stmt.where(Incident.status.in_(status.split(",")))
     if severity:
         stmt = stmt.where(Incident.severity.in_(severity.split(",")))
     if category:
         stmt = stmt.where(Incident.category.startswith(category))
-    names = {sv.id: sv.name for sv in db.scalars(select(Service))}
+    names = {sv.id: sv.name for sv in db.scalars(select(Service).where(Service.organization_id == principal.organization_id))}
     return [{**row(i, ("stage_log",)), "service": names.get(i.service_id)} for i in db.scalars(stmt)]
 
 
 @router.get("/incidents/{incident_id}")
-def incident_detail(incident_id: int, db: Session = Depends(get_db)):
-    inc = _incident(db, incident_id)
+def incident_detail(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    inc = _incident(db, incident_id, principal.organization_id)
     names = {sv.id: sv.name for sv in db.scalars(select(Service))}
     anoms = list(db.scalars(select(Anomaly).where(Anomaly.incident_id == inc.id).order_by(Anomaly.timestamp).limit(200)))
     evidence = list(db.scalars(select(EvidenceRecord).where(EvidenceRecord.incident_id == inc.id).order_by(EvidenceRecord.id)))
@@ -87,18 +91,21 @@ def incident_detail(incident_id: int, db: Session = Depends(get_db)):
     }
 
 
-@router.post("/incidents/{incident_id}/investigate", status_code=202, dependencies=[Depends(require_api_key)])
-def investigate(incident_id: int, req: InvestigateRequest | None = None, db: Session = Depends(get_db)):
-    inc = _incident(db, incident_id)
-    audit(db, req.requested_by if req else "oncall", "investigation.requested", "incident", inc.key, incident_id=inc.id)
+@router.post("/incidents/{incident_id}/investigate", status_code=202,
+             dependencies=[Depends(require_api_key), Depends(require_role("sre_engineer"))])
+def investigate(incident_id: int, req: InvestigateRequest | None = None,
+                principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    inc = _incident(db, incident_id, principal.organization_id)
+    audit(db, req.requested_by if req else principal.username, "investigation.requested", "incident", inc.key,
+          incident_id=inc.id, organization_id=inc.organization_id, project_id=inc.project_id)
     db.commit()
     background(analysis_service.run_investigation, incident_id)
     return {"incident_id": incident_id, "status": "investigation_started"}
 
 
 @router.get("/incidents/{incident_id}/research")
-def research_history(incident_id: int, db: Session = Depends(get_db)):
-    _incident(db, incident_id)
+def research_history(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    _incident(db, incident_id, principal.organization_id)
     return [row(r) for r in db.scalars(select(OlostepResearch).where(OlostepResearch.incident_id == incident_id)
                                        .order_by(OlostepResearch.created_at.desc()))]
 
@@ -116,14 +123,16 @@ def _run_research(incident_id: int, hyp: dict, deep: bool) -> None:
                               "research_id": d["research_id"]})
 
 
-@router.post("/incidents/{incident_id}/research", status_code=202, dependencies=[Depends(require_api_key)])
-def research(incident_id: int, req: ResearchRequest | None = None, db: Session = Depends(get_db)):
+@router.post("/incidents/{incident_id}/research", status_code=202,
+             dependencies=[Depends(require_api_key), Depends(require_role("sre_engineer"))])
+def research(incident_id: int, req: ResearchRequest | None = None,
+             principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     """Re-run Olostep research for one hypothesis of the latest report (external docs ≠ proof)."""
     from app.core.config import get_settings
 
     if not get_settings().olostep_configured:
         raise HTTPException(503, "OLOSTEP_API_KEY is not configured on the server")
-    _incident(db, incident_id)
+    _incident(db, incident_id, principal.organization_id)
     rep = db.scalar(select(InvestigationReport).where(InvestigationReport.incident_id == incident_id)
                     .order_by(InvestigationReport.created_at.desc()))
     hyps = (rep.hypotheses if rep else None) or []
@@ -136,25 +145,30 @@ def research(incident_id: int, req: ResearchRequest | None = None, db: Session =
 
 
 @router.get("/incidents/{incident_id}/remediation")
-def remediation_actions(incident_id: int, db: Session = Depends(get_db)):
-    _incident(db, incident_id)
+def remediation_actions(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    _incident(db, incident_id, principal.organization_id)
     acts = db.scalars(select(RemediationAction).where(RemediationAction.incident_id == incident_id)
                       .order_by(RemediationAction.created_at.desc(), RemediationAction.rank))
     return [_action_dict(db, a) for a in acts]
 
 
-@router.post("/incidents/{incident_id}/remediation", status_code=201, dependencies=[Depends(require_api_key)])
-def propose_action(incident_id: int, req: ProposeActionRequest, db: Session = Depends(get_db)):
+@router.post("/incidents/{incident_id}/remediation", status_code=201,
+             dependencies=[Depends(require_api_key), Depends(require_role("sre_engineer"))])
+def propose_action(incident_id: int, req: ProposeActionRequest,
+                   principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     """Propose an allow-listed action manually. It still requires human approval before execution."""
-    inc = _incident(db, incident_id)
+    inc = _incident(db, incident_id, principal.organization_id)
     a = remediation_service.propose(db, inc, req.action_type, req.target_service, req.parameters, req.reason,
                                     rank=99, hypothesis_id=None, actor=req.requested_by)
     db.commit()
     return _action_dict(db, a)
 
 
-@router.post("/incidents/{incident_id}/approve", dependencies=[Depends(require_api_key)])
-def approve(incident_id: int, req: ApprovalRequest, db: Session = Depends(get_db)):
+@router.post("/incidents/{incident_id}/approve",
+             dependencies=[Depends(require_api_key), Depends(require_role("sre_engineer"))])
+def approve(incident_id: int, req: ApprovalRequest, principal: Principal = Depends(get_principal),
+            db: Session = Depends(get_db)):
+    _incident(db, incident_id, principal.organization_id)
     action = db.get(RemediationAction, req.action_id)
     if not action or action.incident_id != incident_id:
         raise not_found("remediation action for this incident")
@@ -167,15 +181,17 @@ def approve(incident_id: int, req: ApprovalRequest, db: Session = Depends(get_db
 
 
 @router.get("/incidents/{incident_id}/verify")
-def verifications(incident_id: int, db: Session = Depends(get_db)):
-    _incident(db, incident_id)
+def verifications(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    _incident(db, incident_id, principal.organization_id)
     return [row(v) for v in db.scalars(select(RecoveryVerification).where(RecoveryVerification.incident_id == incident_id)
                                        .order_by(RecoveryVerification.created_at.desc()))]
 
 
-@router.post("/incidents/{incident_id}/verify", status_code=202, dependencies=[Depends(require_api_key)])
-def verify(incident_id: int, req: VerifyRequest | None = None, db: Session = Depends(get_db)):
-    _incident(db, incident_id)
+@router.post("/incidents/{incident_id}/verify", status_code=202,
+             dependencies=[Depends(require_api_key), Depends(require_role("sre_engineer"))])
+def verify(incident_id: int, req: VerifyRequest | None = None,
+           principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    _incident(db, incident_id, principal.organization_id)
     req = req or VerifyRequest()
     background(recovery_service.verify, incident_id, req.action_id, req.requested_by, True)
     return {"incident_id": incident_id, "status": "verification_started"}
@@ -191,16 +207,50 @@ def catalog():
 
 
 @router.get("/remediation/actions")
-def all_actions(status: str | None = None, limit: int = Query(100, ge=1, le=500), db: Session = Depends(get_db)):
-    stmt = select(RemediationAction).order_by(RemediationAction.created_at.desc()).limit(limit)
+def all_actions(status: str | None = None, limit: int = Query(100, ge=1, le=500),
+                principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    keys = {i.id: i.key for i in db.scalars(select(Incident).where(Incident.organization_id == principal.organization_id))}
+    if not keys:
+        return []
+    stmt = select(RemediationAction).where(RemediationAction.incident_id.in_(list(keys.keys()))).order_by(
+        RemediationAction.created_at.desc()).limit(limit)
     if status:
         stmt = stmt.where(RemediationAction.status.in_(status.split(",")))
-    keys = {i.id: i.key for i in db.scalars(select(Incident))}
     return [{**_action_dict(db, a), "incident_key": keys.get(a.incident_id)} for a in db.scalars(stmt)]
 
 
 @router.get("/verifications")
-def all_verifications(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
-    keys = {i.id: i.key for i in db.scalars(select(Incident))}
+def all_verifications(limit: int = Query(50, ge=1, le=500), principal: Principal = Depends(get_principal),
+                      db: Session = Depends(get_db)):
+    keys = {i.id: i.key for i in db.scalars(select(Incident).where(Incident.organization_id == principal.organization_id))}
+    if not keys:
+        return []
     return [{**row(v), "incident_key": keys.get(v.incident_id)}
-            for v in db.scalars(select(RecoveryVerification).order_by(RecoveryVerification.created_at.desc()).limit(limit))]
+            for v in db.scalars(select(RecoveryVerification).where(RecoveryVerification.incident_id.in_(list(keys.keys())))
+                                .order_by(RecoveryVerification.created_at.desc()).limit(limit))]
+
+
+@router.post("/incidents/{incident_id}/acknowledge", dependencies=[Depends(require_role("sre_engineer"))])
+def acknowledge_incident(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    inc = _incident(db, incident_id, principal.organization_id)
+    audit(db, principal.username, "incident.acknowledged", "incident", inc.key,
+          incident_id=inc.id, organization_id=inc.organization_id, project_id=inc.project_id)
+    db.commit()
+    return {"incident_id": inc.id, "acknowledged_by": principal.username, "status": inc.status}
+
+
+@router.post("/incidents/{incident_id}/resolve", dependencies=[Depends(require_role("sre_engineer"))])
+def resolve_incident(incident_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    from datetime import datetime, timezone
+    from app.services.incident_service import refresh_open_gauge
+
+    inc = _incident(db, incident_id, principal.organization_id)
+    inc.status = "resolved"
+    inc.resolved_at = datetime.now(timezone.utc)
+    inc.current_stage = "resolved"
+    inc.investigation_progress = 100
+    audit(db, principal.username, "incident.resolved", "incident", inc.key,
+          incident_id=inc.id, organization_id=inc.organization_id, project_id=inc.project_id)
+    refresh_open_gauge(db)
+    db.commit()
+    return {"incident_id": inc.id, "status": inc.status, "resolved_at": inc.resolved_at}

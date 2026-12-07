@@ -4,7 +4,7 @@ import { defineConfig, loadEnv } from "vite";
 
 // The browser only talks to the backend; API keys for Olostep / Cyberwave / LLM never reach this bundle.
 export default defineConfig(({ mode }) => {
-  const backend = loadEnv(mode, ".", "").BACKEND_URL || "http://localhost:8000";
+  const backend = loadEnv(mode, ".", "").BACKEND_URL || "http://127.0.0.1:8000";
   return {
     plugins: [react(), tailwindcss()],
     server: { port: 5173, proxy: { "/api": backend } },

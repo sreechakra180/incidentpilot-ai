@@ -3,12 +3,13 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, not_found, require_api_key, since
 from app.core.config import get_settings
+from app.core.security import Principal, get_principal
 from app.database.models import (
     Anomaly,
     AuditLog,
@@ -20,6 +21,7 @@ from app.database.models import (
     OlostepResearch,
     PhysicalAnomaly,
     PhysicalAsset,
+    PhysicalTelemetry,
     RemediationAction,
     Service,
 )
@@ -54,13 +56,19 @@ def _latest_sample(db: Session, service_id: int) -> MetricSample | None:
 
 
 @router.get("/services")
-def services(db: Session = Depends(get_db)):
+def services(project_id: int | None = None, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     out = []
-    open_counts = dict(db.execute(select(Incident.service_id, func.count()).where(Incident.status.in_(OPEN_STATUSES))
+    svc_stmt = select(Service).where(Service.organization_id == principal.organization_id).order_by(Service.name)
+    if project_id is not None:
+        svc_stmt = svc_stmt.where(Service.project_id == project_id)
+    org_svcs = list(db.scalars(svc_stmt))
+    org_svc_ids = [sv.id for sv in org_svcs]
+    open_counts = dict(db.execute(select(Incident.service_id, func.count()).where(
+        Incident.status.in_(OPEN_STATUSES), Incident.service_id.in_(org_svc_ids or [-1]))
                                   .group_by(Incident.service_id)).all())
-    for sv in db.scalars(select(Service).order_by(Service.name)):
+    for sv in org_svcs:
         latest = _latest_sample(db, sv.id)
-        model = model_registry.get(sv.name)
+        model = model_registry.get(f"{sv.project_id}:{sv.name}") or model_registry.get(sv.name)
         out.append({**row(sv), "latest_metrics": row(latest, ("id", "service_id")),
                     "open_incidents": open_counts.get(sv.id, 0),
                     "model": {"trained": bool(model), "source": model.source if model else None},
@@ -69,22 +77,28 @@ def services(db: Session = Depends(get_db)):
 
 
 @router.get("/services/{name}")
-def service_detail(name: str, db: Session = Depends(get_db)):
-    sv = db.scalar(select(Service).where(Service.name == name))
+def service_detail(name: str, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    sv = db.scalar(select(Service).where(Service.name == name, Service.organization_id == principal.organization_id))
     if not sv:
         raise not_found("service")
     deps = list(db.scalars(select(Deployment).where(Deployment.service_id == sv.id).order_by(Deployment.deployed_at.desc()).limit(10)))
-    model = model_registry.get(name)
+    model = model_registry.get(f"{sv.project_id}:{name}") or model_registry.get(name)
     return {**row(sv), "latest_metrics": row(_latest_sample(db, sv.id), ("id", "service_id")),
             "deployments": [row(d) for d in deps], "model": model.summary() if model else None}
 
 
 @router.get("/metrics")
-def metrics(service: str | None = None, minutes: int = Query(30, ge=1, le=1440), limit: int = Query(720, ge=1, le=5000),
+def metrics(service: str | None = None, project_id: int | None = None, minutes: int = Query(30, ge=1, le=1440),
+            limit: int = Query(720, ge=1, le=5000), principal: Principal = Depends(get_principal),
             db: Session = Depends(get_db)):
-    """Time series per service. `is_simulated` marks demo telemetry; incidentpilot-backend is the real host."""
-    names = {sv.id: sv.name for sv in db.scalars(select(Service))}
-    stmt = select(MetricSample).where(MetricSample.timestamp >= since(minutes))
+    """Time series per service, strictly scoped to the caller's organization."""
+    svc_stmt = select(Service).where(Service.organization_id == principal.organization_id)
+    if project_id is not None:
+        svc_stmt = svc_stmt.where(Service.project_id == project_id)
+    names = {sv.id: sv.name for sv in db.scalars(svc_stmt)}
+    if not names:
+        return {"features": FEATURES, "minutes": minutes, "series": {}}
+    stmt = select(MetricSample).where(MetricSample.timestamp >= since(minutes), MetricSample.service_id.in_(list(names.keys())))
     if service:
         sid = next((i for i, n in names.items() if n == service), None)
         if sid is None:
@@ -101,10 +115,16 @@ def metrics(service: str | None = None, minutes: int = Query(30, ge=1, le=1440),
 
 
 @router.get("/logs")
-def logs(service: str | None = None, level: str | None = None, minutes: int = Query(60, ge=1, le=1440),
-         limit: int = Query(200, ge=1, le=2000), db: Session = Depends(get_db)):
-    names = {sv.id: sv.name for sv in db.scalars(select(Service))}
-    ids = [i for i, n in names.items() if n == service] if service else None
+def logs(service: str | None = None, project_id: int | None = None, level: str | None = None,
+         minutes: int = Query(60, ge=1, le=1440), limit: int = Query(200, ge=1, le=2000),
+         principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    svc_stmt = select(Service).where(Service.organization_id == principal.organization_id)
+    if project_id is not None:
+        svc_stmt = svc_stmt.where(Service.project_id == project_id)
+    names = {sv.id: sv.name for sv in db.scalars(svc_stmt)}
+    if not names:
+        return []
+    ids = [i for i, n in names.items() if n == service] if service else list(names.keys())
     if service and not ids:
         raise not_found("service")
     recs = query_logs(db, ids, since(minutes), tuple(level.upper().split(",")) if level else None, limit)
@@ -112,22 +132,48 @@ def logs(service: str | None = None, level: str | None = None, minutes: int = Qu
 
 
 @router.get("/dashboard/overview")
-def overview(db: Session = Depends(get_db)):
-    svcs = list(db.scalars(select(Service)))
+def overview(project_id: int | None = None, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    svc_stmt = select(Service).where(Service.organization_id == principal.organization_id)
+    if project_id is not None:
+        svc_stmt = svc_stmt.where(Service.project_id == project_id)
+    svcs = list(db.scalars(svc_stmt))
+    svc_ids = [sv.id for sv in svcs] or [-1]
     status_counts: dict[str, int] = {}
     for sv in svcs:
         status_counts[sv.status] = status_counts.get(sv.status, 0) + 1
-    open_inc = list(db.scalars(select(Incident).where(Incident.status.in_(OPEN_STATUSES)).order_by(Incident.detected_at.desc())))
-    recent = list(db.scalars(select(Incident).order_by(Incident.detected_at.desc()).limit(8)))
-    resolved = list(db.scalars(select(Incident).where(Incident.resolved_at.is_not(None))))
+    inc_filter = [Incident.organization_id == principal.organization_id]
+    if project_id is not None:
+        inc_filter.append(Incident.project_id == project_id)
+    open_inc = list(db.scalars(select(Incident).where(*inc_filter, Incident.status.in_(OPEN_STATUSES))
+                               .order_by(Incident.detected_at.desc())))
+    recent = list(db.scalars(select(Incident).where(*inc_filter).order_by(Incident.detected_at.desc()).limit(8)))
+    resolved = list(db.scalars(select(Incident).where(*inc_filter, Incident.resolved_at.is_not(None))))
     durations = [(i.resolved_at - i.detected_at).total_seconds() for i in resolved if i.detected_at]
-    anoms_hour = db.scalar(select(func.count()).select_from(Anomaly).where(Anomaly.timestamp >= since(60))) or 0
+    anoms_hour = db.scalar(select(func.count()).select_from(Anomaly).where(
+        Anomaly.service_id.in_(svc_ids), Anomaly.timestamp >= since(60))) or 0
     phys_hour = db.scalar(select(func.count()).select_from(PhysicalAnomaly).where(PhysicalAnomaly.timestamp >= since(60))) or 0
-    pending = db.scalar(select(func.count()).select_from(RemediationAction).where(RemediationAction.status == "proposed")) or 0
+    inc_ids = [i.id for i in open_inc] or [-1]
+    pending = db.scalar(select(func.count()).select_from(RemediationAction).where(
+        RemediationAction.incident_id.in_(inc_ids), RemediationAction.status == "proposed")) or 0
     research = db.scalar(select(func.count()).select_from(OlostepResearch).where(OlostepResearch.status == "success")) or 0
     missions_waiting = db.scalar(select(func.count()).select_from(InspectionMission)
                                  .where(InspectionMission.status == "awaiting_approval")) or 0
     assets = list(db.scalars(select(PhysicalAsset)))
+    rack_samples = [
+        db.scalar(select(PhysicalTelemetry).where(PhysicalTelemetry.asset_id == a.id)
+                  .order_by(PhysicalTelemetry.timestamp.desc()).limit(1))
+        for a in assets if a.kind == "server_rack"
+    ]
+    rack_temps = [t.temperature for t in rack_samples if t and t.temperature is not None]
+    latest_samples = [s for sv in svcs if (s := _latest_sample(db, sv.id)) is not None]
+    cpus = [s.cpu for s in latest_samples if s.cpu is not None]
+    mems = [s.memory for s in latest_samples if s.memory is not None]
+    lats = [s.latency_ms for s in latest_samples if s.latency_ms is not None]
+    errs = [s.error_rate for s in latest_samples if s.error_rate is not None]
+    avg_cpu = round(sum(cpus) / len(cpus), 1) if cpus else None
+    avg_mem = round(sum(mems) / len(mems), 1) if mems else None
+    avg_lat = round(sum(lats) / len(lats), 1) if lats else None
+    avg_err = round(sum(errs) / len(errs), 2) if errs else None
     names = {sv.id: sv.name for sv in svcs}
     buckets: dict[str, int] = {}
     for ts in db.scalars(select(Anomaly.timestamp).where(Anomaly.timestamp >= since(60))):
@@ -151,6 +197,13 @@ def overview(db: Session = Depends(get_db)):
                      "degraded": sum(a.status == "degraded" for a in assets), "missions_awaiting_approval": missions_waiting,
                      "cooling_fault_active": physical_collector.sim.active},
         "active_scenarios": simulator.snapshot()["active_scenarios"],
+        "telemetry": {
+            "avg_cpu_pct": avg_cpu,
+            "avg_memory_pct": avg_mem,
+            "avg_latency_ms": avg_lat,
+            "avg_error_rate_pct": avg_err,
+            "rack_temperature_c": round(max(rack_temps), 1) if rack_temps else None,
+        },
         "data_sources": [
             {"name": "Simulated service telemetry", "type": "simulated", "status": "active" if s.demo_mode else "off"},
             {"name": "Real host metrics (psutil, incidentpilot-backend)", "type": "real", "status": "active"},
@@ -169,8 +222,12 @@ def overview(db: Session = Depends(get_db)):
 
 
 @router.get("/audit")
-def audit_log(incident_id: int | None = None, limit: int = Query(100, ge=1, le=1000), db: Session = Depends(get_db)):
-    stmt = select(AuditLog).order_by(AuditLog.timestamp.desc()).limit(limit)
+def audit_log(incident_id: int | None = None, limit: int = Query(100, ge=1, le=1000),
+              principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    stmt = select(AuditLog).where(
+        (AuditLog.organization_id == principal.organization_id) | (AuditLog.organization_id.is_(None))
+        if not principal.authenticated else AuditLog.organization_id == principal.organization_id
+    ).order_by(AuditLog.timestamp.desc()).limit(limit)
     if incident_id:
         stmt = stmt.where(AuditLog.incident_id == incident_id)
     return [row(a) for a in db.scalars(stmt)]
@@ -227,23 +284,45 @@ def inject(req: ScenarioRequest, db: Session = Depends(get_db)):
     return {"injected": req.scenario, "state": simulator.snapshot()}
 
 
+@router.post("/simulation/start-demo", dependencies=[Depends(require_api_key)])
+def start_demo(req: ScenarioRequest | None = None, db: Session = Depends(get_db)):
+    """Inject the Rack 04 overheating demo scenario and immediately advance ticks so the incident opens."""
+    actor = req.requested_by if req else "oncall"
+    physical_collector.inject()
+    audit(db, actor, "simulation.demo_started", "scenario", PHYSICAL_SCENARIO, simulated=True)
+    db.commit()
+    opened: list[int] = []
+    ticks_needed = max(1, get_settings().incident_min_anomalies)
+    for _ in range(ticks_needed):
+        res = monitoring_engine.tick()
+        opened.extend(res.get("incidents_opened", []))
+    return {"status": "demo_started", "scenario": PHYSICAL_SCENARIO, "ticks_run": ticks_needed,
+            "opened_incidents": opened, "state": simulator.snapshot()}
+
+
 @router.post("/simulation/clear", dependencies=[Depends(require_api_key)])
-def clear(req: ScenarioRequest | None = None, db: Session = Depends(get_db)):
-    key = req.scenario if req else None
+def clear(req: dict | None = Body(default=None), db: Session = Depends(get_db)):
+    key = (req or {}).get("scenario")
+    actor = (req or {}).get("requested_by") or "oncall"
     cleared = []
     if key in (None, PHYSICAL_SCENARIO) and physical_collector.restore():
         cleared.append(PHYSICAL_SCENARIO)
     if key != PHYSICAL_SCENARIO:
         cleared += simulator.clear(key)
-    audit(db, req.requested_by if req else "oncall", "simulation.cleared", "scenario", key or "all", cleared=cleared)
+    audit(db, actor, "simulation.cleared", "scenario", key or "all", cleared=cleared)
     db.commit()
     return {"cleared": cleared, "state": simulator.snapshot()}
 
 
 @router.get("/events")
-def events(limit: int = Query(50, ge=1, le=500), db: Session = Depends(get_db)):
-    """Recent WARN/ERROR logs across all services (simulated services are labelled)."""
-    names = {sv.id: (sv.name, sv.is_simulated) for sv in db.scalars(select(Service))}
-    recs = db.scalars(select(LogRecord).where(LogRecord.level.in_(("WARN", "ERROR", "FATAL")))
-                      .order_by(LogRecord.timestamp.desc()).limit(limit))
+def events(limit: int = Query(50, ge=1, le=500), principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    """Recent WARN/ERROR logs across the organization's services."""
+    names = {sv.id: (sv.name, sv.is_simulated) for sv in db.scalars(
+        select(Service).where(Service.organization_id == principal.organization_id))}
+    if not names:
+        return []
+    recs = db.scalars(select(LogRecord).where(
+        LogRecord.service_id.in_(list(names.keys())),
+        LogRecord.level.in_(("WARN", "ERROR", "FATAL")),
+    ).order_by(LogRecord.timestamp.desc()).limit(limit))
     return [{**row(r), "service": names.get(r.service_id, ("?", True))[0]} for r in recs]

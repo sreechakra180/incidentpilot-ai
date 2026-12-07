@@ -53,22 +53,21 @@ def write_report(context: dict) -> dict | None:
         import anthropic
 
         client = anthropic.Anthropic(api_key=s.anthropic_api_key, timeout=s.llm_timeout_seconds, max_retries=2)
-        response = client.beta.messages.create(
+        response = client.messages.create(
             model=s.llm_model,
-            max_tokens=16000,
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
-            system=_SYSTEM,
-            output_config={"effort": "medium", "format": {"type": "json_schema", "schema": _SCHEMA}},
+            max_tokens=2048,
+            system=_SYSTEM + " Respond strictly with valid JSON matching keys: summary (string), hypothesis_reasoning (array of {hypothesis_id, reasoning}).",
             messages=[{"role": "user", "content": json.dumps(context, default=str)}],
         )
         if response.stop_reason == "refusal":
             log.warning("LLM declined to write the report")
             return None
-        text = next((b.text for b in response.content if b.type == "text"), "")
+        text = next((b.text for b in response.content if b.type == "text"), "").strip()
+        if text.startswith("```"):
+            text = text.strip("`").removeprefix("json").strip()
         data = json.loads(text)
     except Exception as exc:  # the deterministic report is always available
-        log.warning("LLM report failed, using deterministic report: %s", type(exc).__name__)
+        log.warning("LLM report failed, using deterministic report: %s (%s)", type(exc).__name__, str(exc)[:180])
         return None
 
     valid_ids = {h["id"] for h in context.get("hypotheses", [])}

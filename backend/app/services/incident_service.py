@@ -83,6 +83,7 @@ def _describe(anoms: list[Anomaly]) -> str:
 def create_incident(db: Session, svc: Service, title: str, description: str, severity: str, category: str,
                     detected_at: datetime | None = None, actor: str = "user", is_simulated: bool = True) -> Incident:
     inc = Incident(key="pending", title=title, description=description, severity=severity, category=category,
+                   organization_id=svc.organization_id, project_id=svc.project_id,
                    service_id=svc.id, detected_at=detected_at or datetime.now(timezone.utc), status="open",
                    current_stage="detected", is_simulated=is_simulated,
                    stage_log=[{"stage": "detected", "agent": actor, "message": "Incident opened",
@@ -91,7 +92,8 @@ def create_incident(db: Session, svc: Service, title: str, description: str, sev
     db.flush()
     inc.key = f"INC-{inc.id:04d}"
     INCIDENTS_TOTAL.labels(svc.name, severity).inc()
-    audit(db, actor, "incident.created", "incident", inc.key, incident_id=inc.id, severity=severity, service=svc.name)
+    audit(db, actor, "incident.created", "incident", inc.key, incident_id=inc.id,
+          organization_id=svc.organization_id, project_id=svc.project_id, severity=severity, service=svc.name)
     refresh_open_gauge(db)
     return inc
 

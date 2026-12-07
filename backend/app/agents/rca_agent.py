@@ -33,6 +33,7 @@ class Signature:
     deployment_bonus: bool = False
     dependency_signal: bool = False
     physical_features: list[str] = field(default_factory=list)
+    reference_url: str | None = None  # curated official page: one low-cost scrape instead of a search
 
 
 SIGNATURES: list[Signature] = [
@@ -112,6 +113,9 @@ SIGNATURES: list[Signature] = [
         ["ashrae.org", "dell.com", "hpe.com", "schneider-electric.com", "vertiv.com"],
         ["inlet", "temperature", "cooling", "crac", "airflow", "thermal", "fan", "ashrae", "throttl"],
         physical_features=["temperature"],
+        # US EPA ENERGY STAR guidance citing the ASHRAE recommended server-inlet range.
+        reference_url="https://www.energystar.gov/products/data_center_equipment/"
+                      "5-simple-ways-avoid-energy-waste-your-data-center/raise-temperature",
     ),
 ]
 
@@ -197,6 +201,7 @@ def _match(sig: Signature, evidence: list[dict], primary: str, now: datetime) ->
         confidence=round(min(confidence, 0.95), 2), confidence_label=_label(confidence),
         supporting_evidence_ids=sorted(set(support)), missing_signals=missing,
         research_query=sig.research_query, doc_domains=sig.doc_domains, keywords=sig.keywords,
+        reference_url=sig.reference_url,
         target_service=target, deployment=deployment,
     )
 

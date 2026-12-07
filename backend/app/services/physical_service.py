@@ -40,10 +40,15 @@ class PhysicalCollector:
 
     # ---------------- setup ----------------
     def bootstrap(self) -> None:
+        from app.database.models import Organization, Project
+
         with session_scope() as db:
+            org = db.scalar(select(Organization).where(Organization.slug == "demo"))
+            proj = db.scalar(select(Project).where(Project.organization_id == org.id, Project.slug == "default")) if org else None
             if not db.scalar(select(Service).where(Service.name == FACILITY_SERVICE)):
                 hosted = sorted({s for a in ASSETS.values() for s in a.hosted_services})
-                db.add(Service(name=FACILITY_SERVICE, display_name="Data Centre DC1 (physical)", kind="facility",
+                db.add(Service(organization_id=org.id if org else None, project_id=proj.id if proj else None,
+                               name=FACILITY_SERVICE, display_name="Data Centre DC1 (physical)", kind="facility",
                                environment="demo", is_simulated=True, version="n/a", replicas=1,
                                config={"runtime": "Data-centre facility", "cooling": "CRAC-01, CRAC-02"},
                                dependencies=hosted))

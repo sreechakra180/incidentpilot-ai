@@ -137,6 +137,13 @@ class OlostepClient:
                     raise OlostepNotFound(message, 404, code, body)
                 raise OlostepError(f"Olostep error: {message}", resp.status_code, code, body)
 
+    def credits_info(self) -> dict:
+        """Remaining credit balance (GET https://api.olostep.com/user/credits/info). Does not spend credits."""
+        root = self.base_url.removesuffix("/v1")
+        data = self.request("GET", f"{root}/user/credits/info", operation="credits_info")
+        return {"credits": data.get("credits"), "allow_usage": data.get("allow_usage"),
+                "active_subscription": data.get("active_subscription")}
+
     def fetch_hosted(self, url: str) -> str:
         """Download content from a *_hosted_url (used when size_exceeded is true)."""
         with httpx.Client(timeout=self.timeout, verify=tls_verify()) as c:

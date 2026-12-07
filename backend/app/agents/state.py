@@ -37,6 +37,7 @@ class Hypothesis(BaseModel):
     missing_signals: list[str] = Field(default_factory=list)
     research_query: str
     doc_domains: list[str] = Field(default_factory=list)
+    reference_url: str | None = None
     keywords: list[str] = Field(default_factory=list)
     target_service: str
     deployment: dict | None = None

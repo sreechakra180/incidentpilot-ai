@@ -45,7 +45,13 @@ def status(db: Session = Depends(get_db)):
     last_err = db.scalar(select(OlostepResearch).where(OlostepResearch.status == "error")
                          .order_by(OlostepResearch.created_at.desc()).limit(1))
     credits = db.scalar(select(func.sum(OlostepResearch.credits_consumed))) or 0
-    return {"configured": s.olostep_configured, "base_url": s.olostep_base_url,
+    balance = None
+    if s.olostep_configured:
+        try:
+            balance = OlostepClient().credits_info()
+        except OlostepError as exc:
+            balance = {"credits": None, "error": str(exc)[:200]}
+    return {"configured": s.olostep_configured, "base_url": s.olostep_base_url, "balance": balance,
             "research_enabled": s.olostep_research_enabled, "calls_by_status": counts,
             "credits_consumed_recorded": credits,
             "last_success": {"operation": last_ok.operation, "at": last_ok.created_at} if last_ok else None,

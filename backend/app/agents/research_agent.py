@@ -1,8 +1,11 @@
 """AGENT 4 — Olostep research agent.
 
-For the top hypotheses: Search (official domains first) → Scrape the most credible pages →
-Answers for a research-backed summary. Results are stored as `external_documentation`, never
-as confirmed evidence. Responses are cached (Redis) to avoid re-spending credits.
+Credit-aware. The balance is read (free endpoint) before any billable call:
+* a hypothesis with a curated official `reference_url` → ONE scrape of that page (~1 credit), or the
+  stored excerpt of an earlier successful scrape of the same page (no credits spent);
+* otherwise, only when the balance covers it: Search (official domains first) → Scrape the most
+  credible pages → Answers. Below that budget the step is recorded as skipped with the reason.
+Results are stored as `external_documentation`, never as confirmed evidence.
 """
 from __future__ import annotations
 
@@ -10,6 +13,8 @@ import hashlib
 import re
 import time
 from urllib.parse import urlparse
+
+from sqlalchemy import select
 
 from app.agents.common import record_evidence, set_stage
 from app.agents.state import ExternalDoc, InvestigationState
@@ -30,8 +35,10 @@ OFFICIAL_DOMAINS = {
     "postgresql.org", "docs.sqlalchemy.org", "sqlalchemy.org", "kubernetes.io", "docs.docker.com", "docs.python.org",
     "nginx.org", "redis.io", "learn.microsoft.com", "docs.aws.amazon.com", "cloud.google.com", "nvd.nist.gov",
     "cve.org", "github.com/advisories", "ashrae.org", "dell.com", "hpe.com", "schneider-electric.com", "vertiv.com",
-    "lenovo.com", "supermicro.com",
+    "lenovo.com", "supermicro.com", "energystar.gov",
 }
+SEARCH_MIN_CREDITS = 40  # search (~15) + 2 scrapes + answer; below this only curated pages are scraped
+SCRAPE_MIN_CREDITS = 1
 COMMUNITY_DOMAINS = {"stackoverflow.com", "github.com", "serverfault.com", "dba.stackexchange.com", "medium.com"}
 
 
@@ -170,6 +177,50 @@ def research_hypothesis(client: OlostepClient, incident_id: int | None, h: dict,
     return docs, answers, errors
 
 
+def scrape_reference(client: OlostepClient, incident_id: int | None, h: dict, balance: dict) -> tuple[list[dict], list[str]]:
+    """Scrape the hypothesis's curated official page, or reuse a stored successful scrape of it."""
+    url = h["reference_url"]
+    kind, score = credibility(url)
+    with session_scope() as db:
+        prior = db.scalar(select(OlostepResearch).where(
+            OlostepResearch.operation == "scrape", OlostepResearch.status == "success", OlostepResearch.query == url,
+            OlostepResearch.content_excerpt.is_not(None), OlostepResearch.olostep_id.is_not(None))
+            .order_by(OlostepResearch.created_at.desc()).limit(1))
+        prior = prior and {"id": prior.id, "olostep_id": prior.olostep_id, "urls": prior.urls,
+                           "excerpt": prior.content_excerpt, "title": (prior.urls or [{}])[0].get("title")}
+    if prior:
+        rid = _save(incident_id, "scrape", url, "success", olostep_id=prior["olostep_id"], urls=prior["urls"],
+                    summary=f"Reused stored Olostep scrape #{prior['id']} (no credits spent)",
+                    content_excerpt=prior["excerpt"], credits_consumed=0,
+                    data={"hypothesis_id": h["id"], "reused_research_id": prior["id"], "cached": True})
+        title, excerpt = prior["title"] or url, prior["excerpt"]
+    else:
+        credits = balance.get("credits")
+        if not balance.get("allow_usage") or credits is None or credits < SCRAPE_MIN_CREDITS:
+            reason = f"insufficient Olostep credits (balance: {credits})" if credits is not None else \
+                f"Olostep balance unavailable ({balance.get('error')})"
+            _save(incident_id, "scrape", url, "skipped", error=reason, data={"hypothesis_id": h["id"]})
+            return [], [f"scrape skipped for {url}: {reason}"]
+        try:
+            t = time.perf_counter()
+            r = create_scrape(client, url, formats=["markdown"])
+        except OlostepError as exc:
+            _save(incident_id, "scrape", url, "error", error=str(exc)[:500], data={"hypothesis_id": h["id"]})
+            return [], [f"scrape failed for {url}: {exc}"]
+        excerpt = extract_excerpt(r.markdown, h.get("keywords", []))
+        title = r.title or url
+        rid = _save(incident_id, "scrape", url, "success" if excerpt else "not_found", olostep_id=r.id,
+                    urls=[{"url": url, "title": title, "credibility": kind, "credibility_score": score}],
+                    summary=f"{len(r.markdown)} chars extracted; {len(excerpt)} chars relevant",
+                    content_excerpt=excerpt or None, latency_ms=round((time.perf_counter() - t) * 1000),
+                    credits_consumed=r.credits_consumed,
+                    data={"hypothesis_id": h["id"], "size_exceeded": r.size_exceeded, "balance_before": credits})
+    if not excerpt:
+        return [], []
+    return [ExternalDoc(research_id=rid, hypothesis_id=h["id"], operation="scrape", url=url, title=title,
+                        credibility=kind, credibility_score=score, excerpt=excerpt).model_dump()], []
+
+
 def run(state: InvestigationState) -> InvestigationState:
     incident_id = state["incident_id"]
     s = get_settings()
@@ -185,10 +236,23 @@ def run(state: InvestigationState) -> InvestigationState:
             _save(incident_id, "search", h["research_query"], "skipped", error=reason, data={"hypothesis_id": h["id"]})
         return {"external_docs": [], "answers": [], "notes": [f"Olostep research skipped: {reason}."]}
 
-    set_stage(incident_id, "olostep_research", 55, f"Researching {len(hyps)} hypothesis(es) with Olostep", AGENT)
+    try:
+        balance = client.credits_info()
+    except OlostepError as exc:  # unknown balance → no billable call; stored scrapes may still be reused
+        balance = {"credits": None, "allow_usage": False, "error": str(exc)[:200]}
+    set_stage(incident_id, "olostep_research", 55,
+              f"Researching {len(hyps)} hypothesis(es) with Olostep (balance: {balance.get('credits')} credits)", AGENT)
     all_docs, all_answers, errors = [], [], []
     for i, h in enumerate(hyps):
-        docs, answers, errs = research_hypothesis(client, incident_id, h, deep=(i == 0))
+        if h.get("reference_url"):
+            docs, errs = scrape_reference(client, incident_id, h, balance)
+            answers = []
+        elif balance.get("allow_usage") and (balance.get("credits") or 0) >= SEARCH_MIN_CREDITS:
+            docs, answers, errs = research_hypothesis(client, incident_id, h, deep=(i == 0))
+        else:
+            reason = f"Olostep balance {balance.get('credits')} credits < {SEARCH_MIN_CREDITS} needed for search+scrape+answer"
+            _save(incident_id, "search", h["research_query"], "skipped", error=reason, data={"hypothesis_id": h["id"]})
+            docs, answers, errs = [], [], [f"research skipped for {h['id']}: {reason}"]
         all_answers += answers
         errors += errs
         for d in docs:
@@ -199,4 +263,5 @@ def run(state: InvestigationState) -> InvestigationState:
             d["id"] = ev.id
             all_docs.append(d)
     return {"external_docs": all_docs, "answers": all_answers, "errors": errors,
-            "notes": [f"Olostep research: {len(all_docs)} documents, {len(all_answers)} answers, {len(errors)} errors."]}
+            "notes": [f"Olostep research (balance {balance.get('credits')} credits): {len(all_docs)} documents, "
+                      f"{len(all_answers)} answers, {len(errors)} errors/skips."]}

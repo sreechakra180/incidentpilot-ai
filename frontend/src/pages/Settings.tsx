@@ -1,81 +1,454 @@
-import { useState } from "react";
-import { Button, ErrorNote, inputCls, KV, Loading, PageHeader, Panel, Section, StatusText } from "../components/ui";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Button, ErrorNote, inputCls, KV, Loading, PageHeader, Panel, Section } from "../components/ui";
 import { useToast } from "../context/ToastContext";
 import { usePoll } from "../hooks/usePoll";
-import { get, operatorKey, operatorName } from "../services/api";
+import { authStorage, errorMessage, get, operatorName, patch, post } from "../services/api";
+import { ago } from "../utils/format";
 
-interface S {
-  environment: string; demo_mode: boolean; tick_seconds: number;
-  incident_rules: { min_anomalies: number; window: number; verification_ticks: number };
-  integrations: {
-    olostep: { configured: boolean; base_url: string; research_enabled: boolean };
-    cyberwave: { configured: boolean; base_url: string; control_mode: string; billable_simulation_allowed: boolean;
-      live_hardware_allowed: boolean; a2a_enabled: boolean; max_move_m: number; robot_registry_id: string; camera_registry_id: string };
-    llm: { configured: boolean; model: string };
-  };
-  physical_thresholds: { temperature_c: number[]; humidity_pct: number[]; vibration_max_mm_s: number; note: string };
-  api_key_required_for_actions: boolean;
-  observability: { loki: boolean; otlp: boolean };
+type Tab = "general" | "organization" | "projects" | "team" | "integrations" | "tokens" | "security" | "audit";
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "general", label: "General" },
+  { id: "organization", label: "Organization" },
+  { id: "projects", label: "Projects" },
+  { id: "team", label: "Team & Roles" },
+  { id: "integrations", label: "Integrations" },
+  { id: "tokens", label: "API Tokens" },
+  { id: "security", label: "Security" },
+  { id: "audit", label: "Audit Logs" },
+];
+
+interface MeResponse {
+  user: { id: number; username: string; email: string; full_name: string; email_verified?: boolean };
+  active_organization_id: number | null;
+  role: string;
+  organizations: { id: number; name: string; slug: string; plan: string; role: string }[];
 }
+interface Project { id: number; name: string; slug: string; environment: string; remediation_mode: string }
+interface Member { id: number; username: string; email: string; role: string }
+interface Integration { id: number; kind: string; name: string; enabled: boolean }
+interface TokenRow { id: number; name: string; token_prefix: string; created_at: string; revoked_at: string | null }
+interface AuditRow { id: number; actor: string; action: string; resource_type: string; resource_id: string; timestamp: string }
 
 export default function SettingsPage() {
   const toast = useToast();
-  const { data: s, error, loading } = usePoll(() => get<S>("/settings"), 0);
-  const [name, setName] = useState(operatorName.get());
-  const [key, setKey] = useState(operatorKey.get());
-  const yes = (b: boolean) => <StatusText status={b ? "configured" : "not_configured"} />;
+  const nav = useNavigate();
+  const [tab, setTab] = useState<Tab>("general");
+
+  const { data: me, error, loading, refresh: refMe } = usePoll(() => get<MeResponse>("/auth/me"), 0);
+  const { data: projects, refresh: refProj } = usePoll(() => get<Project[]>("/projects"), 0);
+  const activeOrgId = me?.active_organization_id;
+  const { data: members, refresh: refMem } = usePoll(
+    () => (activeOrgId ? get<Member[]>(`/orgs/${activeOrgId}/members`) : Promise.resolve([])),
+    0,
+    [activeOrgId],
+  );
+  const { data: integrations } = usePoll(() => get<Integration[]>("/integrations"), 0);
+  const [selectedProjId, setSelectedProjId] = useState<number | null>(null);
+  const activeProjId = selectedProjId ?? projects?.[0]?.id ?? null;
+  const { data: tokens, refresh: refTok } = usePoll(
+    () => (activeProjId ? get<TokenRow[]>(`/projects/${activeProjId}/tokens`) : Promise.resolve([])),
+    0,
+    [activeProjId],
+  );
+  const { data: audits } = usePoll(() => get<AuditRow[]>("/audit", { limit: 40 }), 0);
+
+  const [fullNameDraft, setFullNameDraft] = useState<string | null>(null);
+  const fullName = fullNameDraft ?? me?.user?.full_name ?? me?.user?.username ?? "";
+  const [orgName, setOrgName] = useState("");
+  const [projName, setProjName] = useState("");
+  const [projEnv, setProjEnv] = useState("production");
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [inviteRole, setInviteRole] = useState("sre_engineer");
+  const [tokenName, setTokenName] = useState("");
+  const [newToken, setNewToken] = useState<string | null>(null);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+
+  useEffect(() => {
+    if (me?.user) {
+      operatorName.set(me.user.username);
+    }
+  }, [me]);
+
+  const saveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await patch("/auth/me", { full_name: fullName.trim() });
+      toast("Profile updated", "ok");
+      refMe();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const changePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword !== confirmPassword) {
+      toast("New passwords do not match", "bad");
+      return;
+    }
+    try {
+      await post("/auth/change-password", { current_password: currentPassword, new_password: newPassword });
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmPassword("");
+      toast("Password updated", "ok");
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const createOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const o = await post<{ id: number; name: string }>("/orgs", { name: orgName.trim() });
+      authStorage.setOrgId(o.id);
+      setOrgName("");
+      toast(`Workspace "${o.name}" created`, "ok");
+      refMe();
+      refProj();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const createProject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await post("/projects", { name: projName.trim(), environment: projEnv, remediation_mode: "read_only" });
+      setProjName("");
+      toast("Project registered", "ok");
+      refProj();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const toggleProjMode = async (p: Project) => {
+    const next = p.remediation_mode === "read_only" ? "enabled" : "read_only";
+    try {
+      await patch(`/projects/${p.id}`, { remediation_mode: next });
+      toast(`Remediation mode set to ${next}`, "ok");
+      refProj();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const inviteMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeOrgId) return;
+    try {
+      await post(`/orgs/${activeOrgId}/members`, { email_or_username: inviteEmail.trim(), role: inviteRole });
+      setInviteEmail("");
+      toast("Member added", "ok");
+      refMem();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const createToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProjId) return;
+    try {
+      const res = await post<{ token: string }>(`/projects/${activeProjId}/tokens`, { name: tokenName.trim(), expires_days: 90 });
+      setNewToken(res.token);
+      setTokenName("");
+      toast("API token created", "ok");
+      refTok();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const revokeToken = async (id: number) => {
+    if (!activeProjId) return;
+    try {
+      await post(`/projects/${activeProjId}/tokens/${id}/revoke`, {});
+      toast("Token revoked", "ok");
+      refTok();
+    } catch (ex) {
+      toast(errorMessage(ex), "bad");
+    }
+  };
+
+  const signOut = async () => {
+    try {
+      await post("/auth/logout", { refresh_token: authStorage.getRefresh() || undefined });
+    } catch {
+      /* ignore */
+    }
+    authStorage.clear();
+    nav("/auth");
+  };
+
   return (
     <>
-      <PageHeader title="Settings" intro="Integration credentials live in backend/.env and are never sent to the browser. This page shows only whether they are set." />
+      <PageHeader title="Workspace Settings" intro="Manage your account, organization, projects, team roles, tokens, and audit logs." />
       <ErrorNote error={error} />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Section title="Operator">
-          <Panel className="flex flex-col gap-3 p-4">
-            <label className="text-sm">Your name in approvals and the audit log
-              <input className={`${inputCls} mt-1`} value={name} onChange={(e) => setName(e.target.value)} /></label>
-            <label className="text-sm">Operator API key {s?.api_key_required_for_actions ? "(required by this server)" : "(not required by this server)"}
-              <input type="password" autoComplete="off" className={`${inputCls} mt-1`} value={key} onChange={(e) => setKey(e.target.value)} />
-              <span className="mt-1 block text-xs text-faint">The APP_API_KEY that guards approvals and fault injection. Stored in this browser only.</span></label>
-            <div><Button kind="primary" onClick={() => { operatorName.set(name); operatorKey.set(key); toast("Operator settings saved", "ok"); }}>Save operator settings</Button></div>
-          </Panel>
-        </Section>
-        {loading && !s ? <Loading /> : s && (
-          <>
-            <Section title="Integrations">
-              <Panel className="p-4">
-                <KV rows={[
-                  ["Olostep", yes(s.integrations.olostep.configured)], ["Olostep auto research", s.integrations.olostep.research_enabled ? "On" : "Off"],
-                  ["Cyberwave", yes(s.integrations.cyberwave.configured)], ["LLM report writer", yes(s.integrations.llm.configured)],
-                  ["LLM model", s.integrations.llm.model], ["Loki log shipping", s.observability.loki ? "On" : "Off"],
-                  ["OpenTelemetry export", s.observability.otlp ? "On" : "Off"],
-                ]} />
-              </Panel>
-            </Section>
-            <Section title="Robot safety (Cyberwave)">
-              <Panel className="p-4">
-                <KV rows={[
-                  ["Control mode", s.integrations.cyberwave.control_mode], ["Real hardware", s.integrations.cyberwave.live_hardware_allowed ? "Allowed" : "Disabled in code"],
-                  ["Billable simulation", s.integrations.cyberwave.billable_simulation_allowed ? "Allowed" : "Not allowed"],
-                  ["A2A dispatch", s.integrations.cyberwave.a2a_enabled ? "Enabled" : "Disabled"], ["Max move per mission", `${s.integrations.cyberwave.max_move_m} m`],
-                  ["Robot asset", s.integrations.cyberwave.robot_registry_id], ["Camera asset", s.integrations.cyberwave.camera_registry_id],
-                ]} />
-              </Panel>
-            </Section>
-            <Section title="Detection rules">
-              <Panel className="p-4">
-                <KV rows={[
-                  ["Environment", s.environment], ["Simulated telemetry", s.demo_mode ? "On" : "Off"], ["Sampling interval", `${s.tick_seconds} s`],
-                  ["Open incident after", `${s.incident_rules.min_anomalies} anomalies in ${s.incident_rules.window} samples`],
-                  ["Rack temperature range", `${s.physical_thresholds.temperature_c.join(" to ")} °C`],
-                  ["Rack humidity range", `${s.physical_thresholds.humidity_pct.join(" to ")} %`],
-                  ["Vibration limit", `${s.physical_thresholds.vibration_max_mm_s} mm/s`],
-                ]} />
-                <p className="mt-2 text-xs text-faint">{s.physical_thresholds.note}</p>
-              </Panel>
-            </Section>
-          </>
-        )}
+
+      {/* Scrollable Tabs */}
+      <div className="mb-6 flex gap-1 overflow-x-auto border-b border-rule pb-2">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            className={`shrink-0 rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+              tab === t.id ? "bg-navy-700 text-cyan" : "text-mute hover:bg-navy-800 hover:text-ink"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
+
+      {loading && !me ? (
+        <Loading />
+      ) : (
+        <>
+          {tab === "general" && me && (
+            <div className="grid gap-6 lg:grid-cols-2">
+              <Section title="User Profile">
+                <Panel className="p-5">
+                  <KV
+                    rows={[
+                      ["Username", me.user.username],
+                      ["Email", me.user.email],
+                      ["Email status", me.user.email_verified ? "Verified" : "Pending verification"],
+                      ["Role", me.role],
+                    ]}
+                  />
+                  <form onSubmit={saveProfile} className="mt-4 flex flex-col gap-3 border-t border-rule pt-4">
+                    <label className="text-sm text-mute">
+                      Full name
+                      <input className={`${inputCls} mt-1.5`} value={fullName} onChange={(e) => setFullNameDraft(e.target.value)} required />
+                    </label>
+                    <div>
+                      <Button kind="primary" type="submit">Save Profile</Button>
+                    </div>
+                  </form>
+                </Panel>
+              </Section>
+              <Section title="Session">
+                <Panel className="flex flex-col gap-3 p-5">
+                  <p className="text-sm text-mute">
+                    Signed in as <strong className="text-ink">{me.user.username}</strong>.
+                  </p>
+                  <div>
+                    <Button onClick={signOut}>Sign out</Button>
+                  </div>
+                </Panel>
+              </Section>
+            </div>
+          )}
+
+          {tab === "organization" && me && (
+            <Section title="Organizations">
+              <Panel className="p-5">
+                <form onSubmit={createOrg} className="mb-4 flex flex-wrap gap-2">
+                  <input className={`${inputCls} flex-1`} value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="New organization name" required />
+                  <Button kind="primary" type="submit">Create Organization</Button>
+                </form>
+                <ul className="divide-y divide-rule text-sm">
+                  {me.organizations.map((o) => (
+                    <li key={o.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <div>
+                        <p className="font-medium text-ink">{o.name} <span className="text-xs text-mute">({o.slug})</span></p>
+                        <p className="text-xs text-faint">Plan: {o.plan} · Role: {o.role}</p>
+                      </div>
+                      {o.id === me.active_organization_id ? (
+                        <span className="rounded-full border border-ok/35 bg-ok/10 px-2.5 py-0.5 text-xs text-ok">Active</span>
+                      ) : (
+                        <Button onClick={() => { authStorage.setOrgId(o.id); refMe(); refProj(); toast(`Switched to ${o.name}`, "ok"); }}>Switch</Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "projects" && (
+            <Section title="Projects">
+              <Panel className="p-5">
+                <form onSubmit={createProject} className="mb-4 flex flex-wrap gap-2">
+                  <input className={`${inputCls} flex-1`} value={projName} onChange={(e) => setProjName(e.target.value)} placeholder="Project name" required />
+                  <select className="rounded-md border border-rule bg-navy-950 px-3 py-2 text-sm text-ink" value={projEnv} onChange={(e) => setProjEnv(e.target.value)}>
+                    <option value="production">production</option>
+                    <option value="staging">staging</option>
+                    <option value="development">development</option>
+                  </select>
+                  <Button kind="primary" type="submit">Create Project</Button>
+                </form>
+                <ul className="divide-y divide-rule text-sm">
+                  {(projects ?? []).map((p) => (
+                    <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                      <div>
+                        <p className="font-medium text-ink">{p.name} <span className="text-xs text-mute">({p.environment})</span></p>
+                        <p className="text-xs text-faint">Remediation mode: {p.remediation_mode}</p>
+                      </div>
+                      <Button onClick={() => toggleProjMode(p)}>
+                        {p.remediation_mode === "read_only" ? "Enable Remediation" : "Set Read-Only"}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "team" && (
+            <Section title="Team & Roles">
+              <Panel className="p-5">
+                <form onSubmit={inviteMember} className="mb-4 flex flex-wrap gap-2">
+                  <input className={`${inputCls} flex-1`} value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} placeholder="Email or username" required />
+                  <select className="rounded-md border border-rule bg-navy-950 px-3 py-2 text-sm text-ink" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
+                    <option value="org_admin">org_admin</option>
+                    <option value="sre_engineer">sre_engineer</option>
+                    <option value="developer">developer</option>
+                    <option value="viewer">viewer</option>
+                  </select>
+                  <Button kind="primary" type="submit">Add Member</Button>
+                </form>
+                <ul className="divide-y divide-rule text-sm">
+                  {(members ?? []).map((m) => (
+                    <li key={m.id} className="flex items-center justify-between py-2.5">
+                      <div>
+                        <p className="font-medium text-ink">{m.username}</p>
+                        <p className="text-xs text-faint">{m.email}</p>
+                      </div>
+                      <span className="rounded border border-rule bg-navy-950 px-2 py-0.5 text-xs text-mute">{m.role}</span>
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "integrations" && (
+            <Section title="Configured Integrations" aside={<Button onClick={() => nav("/integrations")}>Open Integrations Center</Button>}>
+              <Panel className="p-5">
+                {(integrations ?? []).length === 0 ? (
+                  <p className="text-sm text-mute">No organization integrations configured yet.</p>
+                ) : (
+                  <ul className="divide-y divide-rule text-sm">
+                    {(integrations ?? []).map((i) => (
+                      <li key={i.id} className="flex items-center justify-between py-2.5">
+                        <span className="font-medium text-ink">{i.name} <span className="text-xs text-mute">({i.kind})</span></span>
+                        <span className={`text-xs ${i.enabled ? "text-ok" : "text-faint"}`}>{i.enabled ? "Enabled" : "Disabled"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "tokens" && (
+            <Section title="Ingestion API Tokens">
+              <Panel className="p-5">
+                {projects && projects.length > 0 && (
+                  <label className="mb-3 block text-xs text-mute">
+                    Project
+                    <select
+                      className={`${inputCls} mt-1 max-w-xs`}
+                      value={activeProjId ?? ""}
+                      onChange={(e) => setSelectedProjId(Number(e.target.value))}
+                    >
+                      {projects.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({p.environment})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+                <form onSubmit={createToken} className="mb-4 flex flex-wrap gap-2">
+                  <input className={`${inputCls} flex-1`} value={tokenName} onChange={(e) => setTokenName(e.target.value)} placeholder="Token name (e.g. prod-agent)" required />
+                  <Button kind="primary" type="submit">Generate Token</Button>
+                </form>
+                {newToken && (
+                  <div className="mb-4 rounded-md border border-pager/50 bg-pager/10 p-3 text-xs">
+                    <p className="font-semibold text-pager">Copy this token now—it is shown only once:</p>
+                    <code className="mt-1 block break-all font-mono text-ink">{newToken}</code>
+                  </div>
+                )}
+                <ul className="divide-y divide-rule text-sm">
+                  {(tokens ?? []).map((t) => (
+                    <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                      <div>
+                        <p className="font-medium text-ink">{t.name} <span className="font-mono text-xs text-mute">{t.token_prefix}…</span></p>
+                        <p className="text-xs text-faint">Created {ago(t.created_at)}</p>
+                      </div>
+                      {t.revoked_at ? (
+                        <span className="text-xs text-faint">Revoked</span>
+                      ) : (
+                        <Button kind="danger" onClick={() => revokeToken(t.id)}>Revoke</Button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "security" && (
+            <Section title="Change Password">
+              <Panel className="max-w-lg p-5">
+                <form onSubmit={changePassword} className="flex flex-col gap-3">
+                  <label className="text-sm text-mute">
+                    Current password
+                    <input type="password" className={`${inputCls} mt-1.5`} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+                  </label>
+                  <label className="text-sm text-mute">
+                    New password
+                    <input type="password" minLength={8} className={`${inputCls} mt-1.5`} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required />
+                  </label>
+                  <label className="text-sm text-mute">
+                    Confirm new password
+                    <input type="password" minLength={8} className={`${inputCls} mt-1.5`} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} required />
+                  </label>
+                  <div>
+                    <Button kind="primary" type="submit">Update Password</Button>
+                  </div>
+                </form>
+              </Panel>
+            </Section>
+          )}
+
+          {tab === "audit" && (
+            <Section title="Security & Audit Logs">
+              <Panel className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-rule text-mute">
+                    <tr>
+                      <th className="px-4 py-2.5">Time</th>
+                      <th className="px-4 py-2.5">Actor</th>
+                      <th className="px-4 py-2.5">Action</th>
+                      <th className="px-4 py-2.5">Resource</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-rule">
+                    {(audits ?? []).map((a) => (
+                      <tr key={a.id}>
+                        <td className="whitespace-nowrap px-4 py-2 text-faint">{ago(a.timestamp)}</td>
+                        <td className="px-4 py-2 text-ink">{a.actor}</td>
+                        <td className="px-4 py-2 font-mono text-cyan">{a.action}</td>
+                        <td className="px-4 py-2 text-mute">{a.resource_type}:{a.resource_id}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </Panel>
+            </Section>
+          )}
+        </>
+      )}
     </>
   );
 }
