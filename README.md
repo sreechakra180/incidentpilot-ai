@@ -47,6 +47,7 @@ telemetry ─► anomaly model ─► incident ─► investigation agents ─�
                                                                  recovery verified or not
 ```
 
+- **Connects** to Kubernetes, Loki, Elasticsearch/OpenSearch and Prometheus, or receives pushed telemetry.
 - **Detects** abnormal behaviour per service with an Isolation Forest + z-score ensemble.
 - **Investigates** with seven agents that cite only evidence stored in the database.
 - **Researches** each hypothesis on the public web through Olostep (search, scrape, answers).
@@ -65,17 +66,20 @@ IncidentPilot does that collection automatically and keeps the human in charge o
 
 | Area | What is implemented |
 |---|---|
-| Monitoring | 5 simulated microservices + the backend's real host (psutil), sampled every 5 s |
+| Connectors | Kubernetes, Grafana Loki, Elasticsearch/OpenSearch and Prometheus, polled read-only with encrypted credentials |
+| Monitoring | Connected real services, 5 simulated demo microservices, and the backend's real host (psutil) |
 | Fault injection | DB pool exhaustion, memory leak, CPU saturation, bad deployment, rack overheating |
 | ML detection | Per-service Isolation Forest + z-score; model registry with joblib persistence |
 | Incidents | Auto-open after 3 anomalous samples in 5; correlation with dependent services |
 | Investigation | LangGraph pipeline of 7 agents (+ physical agent for facility incidents) |
+| Root cause | Measured metric shifts, new log messages, releases and Kubernetes state, ranked over the dependency graph |
+| Evaluation | 250 injected faults in real recorded Kubernetes telemetry (RCAEval), plus the synthetic set |
 | Research | Olostep search → scrape → answers, credibility ranking, Redis/in-memory cache |
 | Remediation | Allow-listed actions, parameter validation, approval records, audit log |
 | Verification | Before/after anomaly rate and per-metric checks against baseline + 3σ |
 | Physical | 6 racks + 2 CRAC units (simulated sensors), physical anomalies and incidents |
 | Cyberwave | Auth check, own-workspace discovery, approval-gated Go2 inspection missions |
-| Dashboard | 13 pages: 8 operations pages + 5 physical-operations pages |
+| Dashboard | Operations, model evaluation, workspace and physical-operations pages |
 
 ## 4. Architecture
 
@@ -85,6 +89,7 @@ IncidentPilot does that collection automatically and keeps the human in charge o
 │  dashboard   │                │              │                              Cyberwave, LLM)           │
 └──────────────┘                │   monitoring engine (5 s tick)                                        │
                                 │     ├─ telemetry simulator + psutil host collector                     │
+                                │     ├─ connectors ◄─ Kubernetes, Loki, Elasticsearch, Prometheus       │
                                 │     ├─ ML model registry ─► anomalies ─► incidents                     │
                                 │     └─ physical collector (racks, CRAC) ─► physical incidents          │
                                 └──────┬───────────────┬──────────────────────┬─────────────────────────┘
@@ -92,14 +97,12 @@ IncidentPilot does that collection automatically and keeps the human in charge o
                                  PostgreSQL/SQLite   Redis (optional)   /metrics → Prometheus
 ```
 
-More detail: [docs/architecture.md](docs/architecture.md).
-
 ## 5. Tech stack
 
 - **Frontend:** React 19, TypeScript, Vite, Tailwind CSS 4, Recharts, React Router, Axios, Lucide
 - **Backend:** Python 3.11, FastAPI, Pydantic v2, SQLAlchemy 2, PostgreSQL (SQLite for local runs), Redis (optional)
 - **AI / ML:** LangGraph, scikit-learn (Isolation Forest), optional Anthropic Claude for report writing
-- **Integrations:** Olostep REST API, Cyberwave Python SDK 0.7.6 + A2A JSON-RPC
+- **Integrations:** Kubernetes, Loki, Elasticsearch/OpenSearch and Prometheus HTTP APIs, Olostep REST API, Cyberwave Python SDK 0.7.6 + A2A JSON-RPC
 - **Observability:** Prometheus client, Loki log push, OpenTelemetry (FastAPI instrumentation, OTLP export)
 
 ## 6. Project structure
@@ -111,19 +114,18 @@ backend/
     agents/            detection, investigation, physical, rca, research, security, remediation, verification, orchestrator
     core/              config, logging (secret redaction), security, tracing, TLS trust store
     database/          SQLAlchemy models and session
-    integrations/
+    integrations/      kubernetes, loki, elasticsearch, prometheus (shared client: connector.py)
       olostep/         client, scrape, search, answers, retrieve, crawls, maps
       cyberwave/       client, twin_manager, telemetry, simulation, inspection, camera, a2a, schemas
-    ml/                feature engineering, preprocessing, anomaly detection, evaluation
+    ml/                feature engineering, preprocessing, anomaly detection, root-cause ranking, evaluation, real-data benchmark
     monitoring/        simulators, metrics/log collectors, health checks
-    services/          monitoring engine, incidents, remediation, recovery, physical collector
+    services/          monitoring engine, incidents, remediation, recovery, connectors, physical collector
     schemas/           request models
     tests/             pytest suite (mocked external services)
   requirements.txt
 frontend/
   src/                 components, pages (incl. pages/physical), layouts, hooks, services, context, types, utils
-docs/                  architecture.md
-infrastructure/        prometheus, grafana, loki, docker (configs in progress)
+infrastructure/        k8s-lab: throwaway Kubernetes cluster with real failures
 .env.example
 ```
 
@@ -181,6 +183,8 @@ All settings are environment variables, read from `backend/.env` (then a root `.
 | `CYBERWAVE_API_KEY` | Cyberwave twins and inspections. Without it, missions are created as `blocked` with the reason. |
 | `LLM_API_KEY` / `ANTHROPIC_API_KEY` | Optional LLM report writer. Without it, reports are deterministic. |
 | `APP_API_KEY` | Optional operator secret for approve / inject / plan endpoints (`X-API-Key` header). |
+| `JWT_SECRET` | Signs sessions and derives the key that encrypts connector credentials. Changing it means entering those again. |
+| `ALLOW_PRIVATE_INTEGRATION_URLS` | Default `false`. `true` lets connectors reach private addresses; only for a self-hosted, single-tenant install. |
 | `DATABASE_URL`, `REDIS_URL` | Storage. Defaults: SQLite file, in-memory cache. |
 | `CYBERWAVE_CONTROL_MODE` | `preview` (free kinematic runtime, default) or `simulation` (billable MuJoCo). |
 | `CYBERWAVE_ALLOW_BILLABLE_SIMULATION` | Must be `true` before `simulation` mode is accepted. |
@@ -228,9 +232,9 @@ monitoring → investigation → [physical investigation] → root cause → Olo
 | Agent | Job |
 |---|---|
 | Monitoring | Aggregates stored ML anomaly records; defines the services in scope |
-| Investigation | Metric deviations vs baseline, grouped WARN/ERROR logs, deployments in the last 2 h, configs |
+| Investigation | Metrics before vs after the incident began, log messages that are new or surging, deployments in the last 2 h, Kubernetes state, configs |
 | Physical investigation | Rack and cooling telemetry, hosted services, prepares (never dispatches) inspection missions |
-| Root cause | Matches evidence against failure signatures; each hypothesis lists the evidence IDs it rests on |
+| Root cause | Ranks services by how strongly they changed, discounting symptoms a changed dependency explains; each hypothesis lists the evidence IDs it rests on |
 | Olostep research | Searches, reads and asks about the top hypotheses; ranks sources by credibility |
 | Security | Flags security-relevant log signals and external advisories |
 | Remediation | Maps hypotheses to allow-listed actions; never executes |
@@ -241,17 +245,72 @@ Findings are kept in four separate classes: **confirmed evidence**, **hypotheses
 that exist in the database (a test enforces this). If an LLM key is set, the LLM rewrites the summary from the
 same structured evidence, and its output is schema-validated.
 
+**How the root cause is found.** There is no library of known failures. For every service in the incident's dependency
+neighbourhood the agents measure, against that service's own earlier behaviour:
+
+1. **Metric shift:** change of the median after the incident began, in units of the metric's normal spread.
+2. **Log novelty:** messages with their variable parts masked, marked *new*, *surging* or *ongoing*.
+3. **Releases** shortly before the first change.
+4. **Kubernetes state:** OOM kills, crash loops, image and configuration errors, unschedulable pods.
+
+Latency, errors and traffic propagate from callee to caller, so they count for less when a dependency also changed.
+A failure nobody has described still gets ranked, because the ranking never looks at what the failure is called.
+Confidence is a heuristic score that drops when a second service looks similar; it is not a probability.
+
+### Connectors
+
+Add them under **Integrations**. Each is polled at its own interval (10 s or more) and only ever reads.
+
+| Connector | Reads | Becomes |
+|---|---|---|
+| Kubernetes | Deployments, StatefulSets, ReplicaSets, pods, Warning events, pod metrics (if metrics-server runs) | Services and dependencies, CPU and memory as % of limit, logs, releases, incidents for unhealthy workloads |
+| Grafana Loki | Warning and error lines (LogQL) | Logs per service |
+| Elasticsearch / OpenSearch | Warning and error documents (`_search`) | Logs per service |
+| Prometheus | One PromQL query per metric | Metrics for one service |
+
+- Dependencies come from environment variables that name another workload (`http://cart:8080`); values are not stored.
+- The Kubernetes role needs only `get` and `list`, and no access to Secrets or ConfigMaps:
+  see the `Role` in [infrastructure/k8s-lab/shop.yaml](infrastructure/k8s-lab/shop.yaml).
+- Kubernetes problems are never fixed automatically. The proposed action is advice, and verification re-reads the cluster.
+- [infrastructure/k8s-lab](infrastructure/k8s-lab/README.md) starts a small cluster with real failures to try this on.
+
 ## 11. Anomaly detection
 
 - **Features:** CPU, memory, disk, network, latency, error rate, DB connections, plus time-of-day encoding.
-- **Models:** one per service. Isolation Forest (score threshold at the 99.5th percentile of training scores)
-  combined with a z-score detector (|z| > 6). `BaseDetector` is the extension point for an LSTM later.
+- **Models:** one per service. Isolation Forest (threshold: 99.5th percentile of training scores plus a margin)
+  combined with a z-score detector (|z| > 6). Time of day is used only once a full day of history exists.
 - **Training:** simulated services train on 24 h of simulated normal telemetry. The real host trains on its own
-  history after 60 samples.
+  history after 60 samples, connected services after 30.
 - **Physical sensors:** per-asset Isolation Forest plus configurable expected-range rules.
-- **Evaluation:** `GET /api/ml/evaluation` reports precision, recall, F1, ROC AUC and false-positive rate on a
-  synthetic labelled dataset (950 normal and 50 fault samples per service). Last run: F1 0.96 to 0.99 for the services
-  with labelled faults. **These numbers come from synthetic data and are not production accuracy.**
+
+### Evaluation
+
+**On real telemetry.** [RCAEval RE1](https://zenodo.org/records/14590730) (CC-BY-4.0) holds telemetry recorded from two
+microservice systems on Kubernetes, with 125 labelled faults each. Constants were tuned on Online Boutique only.
+Sock Shop was held out and scored once, with the finished method.
+
+| | Sock Shop (held out) | Online Boutique (tuned on) |
+|---|---|---|
+| Faulty service ranked first | **94.4%** | 86.4% |
+| Faulty service in the top three | 94.4% | 92.8% |
+| Baseline, largest metric change: first / top three | 84.8% / 99.2% | 72.0% / 93.6% |
+| Faults detected, median delay | 100%, 25 s | 99.2%, 27.5 s |
+| Healthy 10-minute periods with a false alarm | 4.8% | 16.8% |
+
+CPU, memory, disk and delay faults were ranked first every time. Packet loss is the weak spot: 72% and 40%.
+On top-three accuracy the simple baseline is better, because this method commits harder to its first choice.
+
+*What this does not show:* the faults were injected, not organic outages, and RE1 contains no logs, releases or
+Kubernetes state, so those parts of the analysis are covered by tests and the lab but have no accuracy figure.
+
+Reproduce it from `backend/` (110 MB download, about 10 minutes):
+
+```powershell
+.venv\Scripts\python.exe -m app.ml.benchmark --download
+```
+
+**On synthetic data.** 950 normal and 50 fault samples per simulated service, reported separately as such.
+Both are on the **Model evaluation** page and at `GET /api/ml/evaluation`.
 
 ## 12. Olostep integration
 
@@ -315,7 +374,11 @@ No robot command has been dispatched to the real platform yet.
 - Remediation: allow-list, parameter validation, simulated-workload targets only, approval record required at
   execution time, full audit log. No shell commands exist; LLM output is never executed.
 - Optional `APP_API_KEY` guards every mutating endpoint.
-- TLS verification is always on (OS trust store).
+- TLS verification is always on (OS trust store, or the CA certificate given for a connector).
+- Connector credentials are encrypted at rest (Fernet) and never returned by the API.
+- Connector URLs may not point at private, loopback or cloud-metadata addresses, and redirects are not followed.
+  `ALLOW_PRIVATE_INTEGRATION_URLS=true` allows private networks; metadata addresses stay blocked.
+- Real and simulated data never mix: a connector skips a workload whose name belongs to a simulated service.
 
 ## 15. API reference
 
@@ -338,6 +401,8 @@ Interactive docs at `/docs`. Main routes:
 | GET | `/api/olostep/status`, `/api/olostep/research` | Connection and call history |
 | POST | `/api/olostep/search`, `/scrape`, `/answer`, `/map`, `/crawl` | Direct Olostep calls |
 | POST/GET | `/api/ml/anomaly-detection`, `/api/ml/status`, `/api/ml/train`, `/api/ml/evaluation`, `/api/ml/anomalies` | ML |
+| GET/POST | `/api/projects/{id}/integrations` | List / add connectors |
+| POST/DELETE | `/api/projects/{id}/integrations/{id}/test`, `/api/projects/{id}/integrations/{id}` | Read now / remove |
 | GET | `/api/cyberwave/status`, `/environments`, `/twins`, `/telemetry` | Cyberwave state |
 | POST | `/api/cyberwave/inspection/plan`, `/inspection/approve` | Plan / approve a mission |
 | GET | `/api/cyberwave/inspection`, `/inspection/{id}`, `/inspection/{id}/evidence` | Missions and evidence |
@@ -354,27 +419,20 @@ cd backend
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-External services are mocked (`httpx.MockTransport` for Olostep, a fake SDK for Cyberwave).
-Live tests are opt-in and use the keys in `backend/.env`:
+Connector APIs are mocked with `httpx.MockTransport`; the tests need no network and use a temporary database.
+For the connectors against a live cluster, see [infrastructure/k8s-lab](infrastructure/k8s-lab/README.md).
 
-```powershell
-$env:RUN_LIVE_TESTS = "1"; .venv\Scripts\python.exe -m pytest -q -k live
-```
-
-**Latest results (6 Dec 2026):**
+**Latest results (21 Dec 2026):**
 
 | Suite | Result |
 |---|---|
-| Full mocked suite | 51 passed, 2 skipped (the live tests), stable across repeated runs |
-| Live tests | 2 passed: Olostep scrape of example.com (1 credit), Cyberwave authentication |
+| Backend | 38 passed: auth and tenant isolation, incident lifecycle, root cause, connectors, credential and SSRF safety |
+| Live lab (k3s + Loki) | Out-of-memory release and missing image both traced to the faulty workload; recovery verified after rollback |
 | Frontend | `tsc` clean, ESLint 0 errors (3 fast-refresh warnings), `vite build` succeeds |
 
-Cyberwave coverage (mocked): missing credentials, auth failure, discovery, missing robot twin, live/billable mode
-refusal, planning without dispatch, approval required, single dispatch, motion not assumed from API success,
-rejection/failure handling, A2A gating and SSE parsing, distance bounds, telemetry normalisation, cancel,
-provisioning guard, and never targeting another workspace's robot.
+The suite does not cover the Olostep and Cyberwave clients.
 
-**Not yet tested against the real platform** (needs a Go2 twin in your workspace, and credits for `simulation`
+**Not yet tested against the real Cyberwave platform** (needs a Go2 twin in your workspace, and credits for `simulation`
 mode): control-agent planning, dispatch, `actions.wait`, camera frames, A2A tasks.
 
 ## 17. Observability
@@ -383,13 +441,14 @@ mode): control-agent planning, dispatch, `actions.wait`, camera frames, A2A task
   Olostep call counter, HTTP latency histogram).
 - Structured JSON logs; set `LOKI_URL` to push them to Loki.
 - OpenTelemetry spans per request and per agent; set `OTEL_EXPORTER_OTLP_ENDPOINT` to export.
-- Prometheus, Grafana and Loki container configs: in progress (see below).
 
 ## 18. Real vs simulated data
 
 | Source | Real or simulated | How the UI shows it |
 |---|---|---|
 | `incidentpilot-backend` host metrics (psutil) | Real | *Real host* tag |
+| Services, metrics, logs and releases from connectors | Real | *Kubernetes*, *Loki* or *Elasticsearch* tag |
+| RCAEval benchmark | Real telemetry, injected faults | Its own table on **Model evaluation** |
 | Five demo microservices, their logs and deployments | Simulated | *Simulated* tag, hatched panels |
 | Rack and CRAC sensor readings | Simulated | *Simulated sensors* tag, hatched panels |
 | Anomaly scores, incidents | Computed by the ML model from the data above | *ML model* tag |
@@ -406,16 +465,20 @@ mode): control-agent planning, dispatch, `actions.wait`, camera frames, A2A task
 | Cyberwave module | Done; auth and discovery verified live; missions untested live (no Go2 twin in workspace yet) |
 | React dashboard (13 pages) | Done; type-checks and builds; not yet reviewed end to end in a browser |
 | Docker Compose, Dockerfiles | Not started |
-| Prometheus / Grafana / Loki configs | Not started |
+| Connectors (Kubernetes, Loki, Elasticsearch/OpenSearch, Prometheus) | Done; Kubernetes and Loki verified live on k3s |
+| Evaluation on real telemetry | Done (RCAEval RE1, 250 faults) |
 | GitHub Actions CI | Not started |
 | docs/api.md, docs/olostep-integration.md | Not started (this README covers both) |
 
 Known limitations:
 
-- The five microservices are simulated; there is no connector to a real Kubernetes cluster or log store yet.
-- Model accuracy figures come from synthetic data only.
-- No user login: the operator name comes from the Settings page, and `APP_API_KEY` is a single shared secret.
-- Database schema is created with `create_all`; there are no migrations yet.
+- The five demo microservices are simulated. Real services come in through connectors or the ingestion API.
+- Accuracy on real telemetry is measured on injected faults in two demo applications, not on production outages.
+- Packet loss is often attributed to the wrong service (see [Evaluation](#evaluation)).
+- The Kubernetes connector reads one namespace per connection, and Deployments and StatefulSets only (no DaemonSets or Jobs).
+- Each log poll reads up to 1,000 lines; the next poll continues from there.
+- Kubernetes and Loki were tested against a live k3s cluster. Elasticsearch/OpenSearch and Prometheus were tested against
+  mocked responses only.
 - The Cyberwave control API (SDK 0.7.x) has no cancel or emergency stop for a dispatched action; *Stop tracking*
   only stops IncidentPilot from following it.
 - The frontend JavaScript bundle is ~850 kB minified (one chunk); code splitting is not done.

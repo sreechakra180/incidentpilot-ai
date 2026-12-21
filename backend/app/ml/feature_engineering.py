@@ -36,5 +36,5 @@ def time_features(stamps: list[datetime]) -> np.ndarray:
     return np.array(out, dtype=float).reshape(len(stamps), 2)
 
 
-def build_features(rows: list[dict], stamps: list[datetime]) -> np.ndarray:
-    return np.hstack([raw_matrix(rows), time_features(stamps)])
+def build_features(rows: list[dict], stamps: list[datetime], use_time: bool = True) -> np.ndarray:
+    return np.hstack([raw_matrix(rows), time_features(stamps) if use_time else np.zeros((len(rows), len(TIME_FEATURES)))])

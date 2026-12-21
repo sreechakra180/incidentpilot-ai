@@ -4,7 +4,7 @@ expected ranges (simulated rack telemetry) and for new physical anomalies. Uses 
 from __future__ import annotations
 
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
@@ -23,9 +23,10 @@ from app.database.models import (
 )
 from app.database.session import session_scope
 from app.ml.feature_engineering import RAW_FEATURES
+from app.services import connector_service
 from app.services.audit_service import audit
 from app.services.incident_service import refresh_open_gauge
-from app.services.registry import model_registry
+from app.services.registry import model_for, model_registry
 
 
 def _wait_for_samples(count_stmt, n: int) -> None:
@@ -79,8 +80,12 @@ def verify(incident_id: int, action_id: int | None = None, actor: str = "verific
             svc_ids |= set(db.scalars(select(Service.id).where(Service.name.in_(a.hosted_services or []))))
         svc_ids -= set(db.scalars(select(Service.id).where(Service.id.in_(svc_ids), Service.kind == "facility")))
         action_ref = action.id if action else None
+        workloads = {s.id: (s.config or {}).get("kubernetes") for s in db.scalars(select(Service).where(Service.id.in_(svc_ids)))}
     if wait:
-        if svc_ids:
+        clusters = {k["integration_id"] for k in workloads.values() if k}
+        for integration_id in clusters:  # ask the cluster now instead of waiting for the next poll
+            connector_service.poll(integration_id)
+        if svc_ids and not clusters:
             sid = next(iter(svc_ids))
             _wait_for_samples(select(MetricSample.id).where(MetricSample.service_id == sid, MetricSample.timestamp > pivot),
                               s.verification_ticks)
@@ -89,6 +94,7 @@ def verify(incident_id: int, action_id: int | None = None, actor: str = "verific
                                                                  PhysicalTelemetry.timestamp > pivot), s.verification_ticks)
 
     checks, before_all, after_all = [], {}, {}
+    pivot_utc = pivot if pivot.tzinfo else pivot.replace(tzinfo=timezone.utc)
     rates_before, rates_after = [], []
     with session_scope() as db:
         for sid in svc_ids:
@@ -101,7 +107,7 @@ def verify(incident_id: int, action_id: int | None = None, actor: str = "verific
             before_all[svc.name], after_all[svc.name] = _means(before), _means(after)
             anom_before = len(list(db.scalars(select(Anomaly.id).where(Anomaly.metric_sample_id.in_([b.id for b in before])))))
             rb = anom_before / len(before) if before else None
-            model = model_registry.get(f"{svc.project_id}:{svc.name}") or model_registry.get(svc.name)
+            model = model_for(svc)
             if model is None:
                 hist = list(db.scalars(select(MetricSample).where(MetricSample.service_id == svc.id)
                                        .order_by(MetricSample.timestamp.desc()).limit(200)))
@@ -124,6 +130,15 @@ def verify(incident_id: int, action_id: int | None = None, actor: str = "verific
                 rates_before.append(rb)
             if ra is not None:
                 rates_after.append(ra)
+            k8s = (svc.config or {}).get("kubernetes")
+            if k8s:
+                fresh = datetime.fromisoformat(k8s["observed_at"]) > pivot_utc
+                problems = ", ".join(sorted({p["reason"] for p in k8s["problems"]}))
+                checks.append({"check": f"Kubernetes {k8s['kind']} {svc.name} has all pods ready", "after": k8s["ready"],
+                               "limit": k8s["desired"], "passed": fresh and k8s["ready"] >= k8s["desired"] and not problems,
+                               "detail": problems or ("read from the cluster" if fresh else "the cluster could not be read again")})
+            if ra is None and k8s:
+                continue  # no metrics or no trained model: the cluster's own state is the evidence
             ok = ra is not None and ra <= 0.25
             checks.append({"check": f"anomaly rate on {svc.name}", "before": rb, "after": ra, "passed": ok,
                            "detail": "post-action samples re-scored by the anomaly model" if after else "no post-action samples yet"})

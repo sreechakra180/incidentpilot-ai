@@ -49,6 +49,10 @@ class Settings(BaseSettings):
     incident_window: int = 5
     verification_ticks: int = 4  # samples to wait after remediation before verifying
 
+    # Connectors (Prometheus / Loki / Elasticsearch / Kubernetes). Private addresses are refused by default so a
+    # tenant cannot reach the server's own network; enable only on a self-hosted, single-tenant install.
+    allow_private_integration_urls: bool = False
+
     # Olostep
     olostep_api_key: str = ""
     olostep_base_url: str = "https://api.olostep.com/v1"

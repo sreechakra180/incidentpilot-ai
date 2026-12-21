@@ -30,6 +30,7 @@ from app.integrations.olostep.client import (
     OlostepRateLimited,
 )
 from app.monitoring.metrics_collector import HTTP_LATENCY, request_stats
+from app.services.connector_service import connector_poller
 from app.services.monitoring_engine import monitoring_engine
 from app.services.physical_service import physical_collector
 from app.services.remediation_service import RemediationError
@@ -47,6 +48,7 @@ async def lifespan(_: FastAPI):
     monitoring_engine.bootstrap()
     if settings.monitoring_enabled:
         monitoring_engine.start()
+        connector_poller.start()
     if settings.environment == "production":
         if "dev-only" in settings.jwt_secret:
             log.warning("SECURITY WARNING: JWT_SECRET is still using the default dev secret in production!")
@@ -58,6 +60,7 @@ async def lifespan(_: FastAPI):
              settings.demo_mode, settings.auth_required, settings.olostep_configured,
              settings.cyberwave_configured, settings.llm_configured)
     yield
+    await connector_poller.stop()
     await monitoring_engine.stop()
 
 

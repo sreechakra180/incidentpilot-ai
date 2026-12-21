@@ -343,7 +343,7 @@ export default function OnboardingPage() {
               >
                 <Server size={20} className="text-ok" />
                 <p className="mt-2.5 text-sm font-semibold text-ink">Cloud Infrastructure</p>
-                <p className="mt-1 text-xs text-mute">Prometheus, OpenTelemetry, or Grafana Loki.</p>
+                <p className="mt-1 text-xs text-mute">Kubernetes, Loki, Elasticsearch, Prometheus or OpenTelemetry.</p>
               </button>
 
               <button
@@ -410,7 +410,7 @@ incidentpilot monitor`}</pre>
 
             {connType === "cloud_infra" && (
               <div className="rounded-lg border border-rule bg-navy-950 p-4 text-xs text-mute">
-                Configure your Prometheus, OpenTelemetry, or Loki endpoint in{" "}
+                Add your Kubernetes, Loki, Elasticsearch or Prometheus connection in{" "}
                 <strong className="text-ink">Workspace → Integrations</strong> to begin ingesting metrics and logs.
               </div>
             )}

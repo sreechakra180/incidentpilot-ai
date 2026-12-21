@@ -22,6 +22,7 @@ All variable names below are verified directly against `backend/app/core/config.
 | `APP_NAME` | No | `IncidentPilot AI` | FastAPI application name | `incidentpilot-api` | No |
 | `LOG_LEVEL` | No | `INFO` | Python logging level | `incidentpilot-api` | No |
 | `CORS_ORIGIN_REGEX` | No | `""` | Regex for Render preview/subdomain origins | `incidentpilot-api` | No |
+| `ALLOW_PRIVATE_INTEGRATION_URLS` | No | Lets connectors reach private addresses (default `false`) | Keep `false` on a multi-tenant deployment | `incidentpilot-api` | No |
 | `MODEL_DIR` | No | `backend/data/models` | Directory for trained Isolation Forest `.joblib` files | `incidentpilot-api` | No |
 | `MONITORING_ENABLED` | No | `true` | Enables background monitoring loop | `incidentpilot-api` | No |
 | `TICK_SECONDS` | No | `5.0` | Monitoring loop interval (min `0.5`) | `incidentpilot-api` | No |

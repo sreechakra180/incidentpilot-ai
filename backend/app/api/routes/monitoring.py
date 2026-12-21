@@ -27,13 +27,14 @@ from app.database.models import (
 )
 from app.monitoring.health_checker import dependency_health
 from app.monitoring.log_collector import query_logs
+from app.monitoring.metrics_collector import REAL_SERVICE_NAME
 from app.monitoring.simulator import FEATURES, SCENARIOS
 from app.schemas import ScenarioRequest, row
 from app.services.audit_service import audit
 from app.services.incident_service import OPEN_STATUSES
 from app.services.monitoring_engine import monitoring_engine
 from app.services.physical_service import physical_collector
-from app.services.registry import model_registry, simulator
+from app.services.registry import model_for, simulator
 
 router = APIRouter(prefix="/api", tags=["monitoring"])
 APP_VERSION = "1.0.0"
@@ -55,6 +56,14 @@ def _latest_sample(db: Session, service_id: int) -> MetricSample | None:
                      .order_by(MetricSample.timestamp.desc()).limit(1))
 
 
+def _data_source(sv: Service) -> str:
+    if sv.is_simulated:
+        return "simulated"
+    if sv.name == REAL_SERVICE_NAME:
+        return "real_host_psutil"
+    return (sv.config or {}).get("data_source", "ingest_api")
+
+
 @router.get("/services")
 def services(project_id: int | None = None, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     out = []
@@ -68,11 +77,11 @@ def services(project_id: int | None = None, principal: Principal = Depends(get_p
                                   .group_by(Incident.service_id)).all())
     for sv in org_svcs:
         latest = _latest_sample(db, sv.id)
-        model = model_registry.get(f"{sv.project_id}:{sv.name}") or model_registry.get(sv.name)
+        model = model_for(sv)
         out.append({**row(sv), "latest_metrics": row(latest, ("id", "service_id")),
                     "open_incidents": open_counts.get(sv.id, 0),
                     "model": {"trained": bool(model), "source": model.source if model else None},
-                    "data_source": "simulated" if sv.is_simulated else "real_host_psutil"})
+                    "data_source": _data_source(sv)})
     return out
 
 
@@ -82,7 +91,7 @@ def service_detail(name: str, principal: Principal = Depends(get_principal), db:
     if not sv:
         raise not_found("service")
     deps = list(db.scalars(select(Deployment).where(Deployment.service_id == sv.id).order_by(Deployment.deployed_at.desc()).limit(10)))
-    model = model_registry.get(f"{sv.project_id}:{name}") or model_registry.get(name)
+    model = model_for(sv)
     return {**row(sv), "latest_metrics": row(_latest_sample(db, sv.id), ("id", "service_id")),
             "deployments": [row(d) for d in deps], "model": model.summary() if model else None}
 
@@ -210,7 +219,7 @@ def overview(project_id: int | None = None, principal: Principal = Depends(get_p
             {"name": "Application logs (simulated services)", "type": "simulated", "status": "active" if s.demo_mode else "off"},
             {"name": "Prometheus /metrics exporter", "type": "real", "status": "active"},
             {"name": "ML anomaly detection (Isolation Forest + z-score)", "type": "ml",
-             "status": f"{sum(1 for sv in svcs if model_registry.get(sv.name))} models loaded"},
+             "status": f"{sum(1 for sv in svcs if model_for(sv))} models loaded"},
             {"name": "Olostep web research", "type": "external", "status": deps["olostep"]},
             {"name": "Cyberwave digital twins", "type": "external", "status": deps["cyberwave"]},
             {"name": "Simulated environmental sensors (DC1)", "type": "simulated",

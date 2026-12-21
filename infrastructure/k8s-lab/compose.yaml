@@ -1,0 +1,11 @@
+# A throwaway single-node Kubernetes cluster (k3s). It listens on this machine only.
+name: incidentpilot-k8s-lab
+services:
+  k3s:
+    image: rancher/k3s:v1.34.13-k3s1
+    command: server --disable=traefik,servicelb,local-storage --tls-san=127.0.0.1
+    privileged: true
+    tmpfs: [/run, /var/run]
+    ports: ["127.0.0.1:6443:6443", "127.0.0.1:3100:3100"]
+    volumes:
+      - ./shop.yaml:/var/lib/rancher/k3s/server/manifests/shop.yaml:ro  # applied when the cluster starts

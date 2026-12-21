@@ -1,223 +1,277 @@
 """AGENT 3 — Root cause analysis agent + evidence correlation.
 
-Hypotheses come from a signature library matched against CONFIRMED evidence only.
-Each hypothesis cites the evidence ids that matched; signals that were expected but not
-observed are listed as `missing_signals`. Correlation compares external documentation with
-each hypothesis and states explicitly whether it supports it — never treating it as proof.
+There is no library of failure signatures. A hypothesis is assembled from what was measured:
+
+* which service changed in a way its dependencies do not explain (ml/root_cause.py);
+* what else points at that service: errors that are new since onset, a release that went out just
+  before it, or a problem Kubernetes itself reports (OOMKilled, ImagePullBackOff, ...).
+
+The mechanism is named after the metric or platform fact that drives it, so an unfamiliar failure
+still gets a located, evidence-backed hypothesis. Each hypothesis cites the evidence ids it rests on;
+what would strengthen it but was not observed is listed as `missing_signals`.
+
+Correlation compares external documentation with each hypothesis and states explicitly whether it
+supports it — never treating it as proof.
 """
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.agents.common import record_evidence, set_stage
 from app.agents.state import Correlation, Hypothesis, InvestigationState
+from app.ml.root_cause import MetricChange, rank_root_causes
 
 AGENT = "root_cause_agent"
+MAX_HYPOTHESES = 4
+RELEASE_SLACK = timedelta(seconds=30)  # samples are seconds apart, so a fault can be seen just before its release is
+RELEASE_WINDOW = timedelta(minutes=30)
+# Added to a service's metric score (typically 1.5-5) when independent evidence also points at it.
+LOG_WEIGHT, RELEASE_WEIGHT, PLATFORM_WEIGHT = 0.5, 1.0, 2.0
+
+
+@dataclass(frozen=True)
+class Mechanism:
+    """How to describe a kind of change. Describes; never decides which service is at fault."""
+    category: str
+    up: str
+    down: str
+    component: str
+    keywords: tuple[str, ...]
+
+
+MECHANISMS: dict[str, Mechanism] = {
+    "db_connections": Mechanism("database", "Database connection saturation", "Loss of database connections",
+                                "Connection pool / database sessions",
+                                ("connection pool", "max_connections", "pool_size", "session", "timeout", "leak")),
+    "memory": Mechanism("memory", "Memory growth", "Memory drop (process restart)", "Process / container memory",
+                        ("memory limit", "out of memory", "oomkilled", "leak", "heap", "restart")),
+    "cpu": Mechanism("compute", "CPU saturation", "CPU drop (work stopped arriving)", "Compute / workers",
+                     ("cpu", "scale", "load", "worker", "throttl", "limit")),
+    "disk": Mechanism("disk", "Disk usage growth", "Disk usage drop", "Storage volume",
+                      ("disk", "space", "retention", "volume", "inode", "log rotation")),
+    "network": Mechanism("network", "Traffic surge", "Traffic drop", "Network / request volume",
+                         ("traffic", "bandwidth", "rate limit", "load", "connection")),
+    "latency_ms": Mechanism("application", "Slow responses originating in the service", "Latency drop",
+                            "Application request path", ("latency", "timeout", "slow", "retry", "packet loss")),
+    "error_rate": Mechanism("application", "Errors originating in the service", "Error-rate drop",
+                            "Application code", ("exception", "error", "rollback", "500")),
+    "logs": Mechanism("application", "New errors originating in the service", "", "Application code",
+                      ("exception", "error", "rollback")),
+}
+# Reasons as reported by the Kubernetes API (container state / pod condition), not text matching.
+PLATFORM_MECHANISMS: dict[str, Mechanism] = {
+    "OOMKilled": Mechanism("memory", "Container killed for exceeding its memory limit", "", "Container memory limit",
+                           ("oomkilled", "memory limit", "137", "out of memory", "leak")),
+    "ImagePullBackOff": Mechanism("image", "Container image cannot be pulled", "", "Image reference / registry access",
+                                  ("imagepullbackoff", "registry", "imagepullsecrets", "tag", "image")),
+    "CreateContainerConfigError": Mechanism("configuration", "Container configuration is invalid", "",
+                                            "ConfigMap / Secret reference", ("configmap", "secret", "environment")),
+    "Unschedulable": Mechanism("capacity", "No node can schedule the pod", "", "Cluster capacity / scheduling rules",
+                               ("insufficient", "node", "taint", "resource requests", "schedul")),
+    "CrashLoopBackOff": Mechanism("application", "Container keeps crashing on start", "", "Application process",
+                                  ("crashloopbackoff", "exit code", "restart", "logs --previous", "probe")),
+}
+PLATFORM_MECHANISMS["ErrImagePull"] = PLATFORM_MECHANISMS["InvalidImageName"] = PLATFORM_MECHANISMS["ImagePullBackOff"]
+PLATFORM_OTHER = Mechanism("application", "Workload is unhealthy in Kubernetes", "", "Kubernetes workload",
+                           ("kubernetes", "pod", "restart", "probe"))
+PHYSICAL = Mechanism("physical", "Rack environment out of range", "", "Data-centre cooling (CRAC unit / airflow)",
+                     ("inlet", "temperature", "cooling", "crac", "airflow", "thermal", "fan", "ashrae", "throttl"))
+# US EPA ENERGY STAR guidance citing the ASHRAE recommended server-inlet range (one low-cost scrape).
+PHYSICAL_REFERENCE = ("https://www.energystar.gov/products/data_center_equipment/"
+                      "5-simple-ways-avoid-energy-waste-your-data-center/raise-temperature")
+RUNTIME_DOCS = {"sqlalchemy": "docs.sqlalchemy.org", "postgres": "postgresql.org", "nginx": "nginx.org", "redis": "redis.io",
+                "python": "docs.python.org", "fastapi": "fastapi.tiangolo.com", "kubernetes": "kubernetes.io"}
+_EXCEPTION = re.compile(r"\b(?:[A-Za-z_]\w*\.)*[A-Z]\w*(?:Error|Exception)\b")
 
 
 @dataclass
-class Signature:
-    id: str
-    title: str
-    category: str
-    component: str
-    description: str
-    log_patterns: list[str]
-    metric_features: list[str]
-    research_query: str
-    doc_domains: list[str]
-    keywords: list[str]
-    needs_deployment: bool = False
-    deployment_bonus: bool = False
-    dependency_signal: bool = False
-    physical_features: list[str] = field(default_factory=list)
-    reference_url: str | None = None  # curated official page: one low-cost scrape instead of a search
-
-
-SIGNATURES: list[Signature] = [
-    Signature(
-        "db_pool_exhaustion", "Database connection pool exhaustion", "database",
-        "PostgreSQL / SQLAlchemy connection pool",
-        "Application connection pools and PostgreSQL connection slots are exhausted, so requests wait for a "
-        "connection and time out.",
-        [r"QueuePool limit", r"too many clients", r"connection slots are reserved", r"could not acquire database connection"],
-        ["db_connections", "latency_ms", "error_rate"],
-        "PostgreSQL \"sorry, too many clients already\" SQLAlchemy QueuePool limit overflow connection timed out",
-        ["postgresql.org", "docs.sqlalchemy.org"],
-        ["max_connections", "pool_size", "max_overflow", "pool_timeout", "too many clients", "connection pool", "queuepool", "timeout"],
-        deployment_bonus=True,
-    ),
-    Signature(
-        "connection_leak_after_deploy", "Connection leak introduced by a recent deployment", "deployment",
-        "Application release / DB session handling",
-        "Connection usage rose after a new release; sessions are likely not returned to the pool.",
-        [r"QueuePool limit", r"too many clients"],
-        ["db_connections"],
-        "SQLAlchemy session not closed connection leak QueuePool overflow best practices",
-        ["docs.sqlalchemy.org", "postgresql.org"],
-        ["session", "close", "leak", "checked out", "context manager", "pool", "return"],
-        needs_deployment=True,
-    ),
-    Signature(
-        "memory_leak", "Memory leak causing OOM kills", "memory",
-        "Application worker process memory / container OOM",
-        "Memory grows until workers are OOM-killed, increasing latency and errors.",
-        [r"OOMKilled", r"heap usage", r"GC overhead", r"OutOfMemory"],
-        ["memory", "latency_ms"],
-        "container OOMKilled exit code 137 memory limit troubleshooting",
-        ["kubernetes.io", "docs.docker.com"],
-        ["oomkilled", "memory limit", "137", "out of memory", "leak", "restart"],
-    ),
-    Signature(
-        "cpu_saturation", "CPU / worker saturation under load", "compute",
-        "NGINX gateway workers",
-        "Gateway workers are saturated; requests queue and upstream calls time out.",
-        [r"thread pool saturated", r"upstream request timeout", r"queueing requests"],
-        ["cpu", "latency_ms"],
-        "NGINX upstream timed out worker_connections high CPU scaling",
-        ["nginx.org", "kubernetes.io"],
-        ["worker_processes", "worker_connections", "upstream timed out", "cpu", "scale", "load"],
-    ),
-    Signature(
-        "deployment_regression", "Code regression in a recent deployment", "deployment",
-        "Application release",
-        "Error rate rose right after a release and errors come from application code paths.",
-        [r"500 Internal Server Error", r"AttributeError", r"Unhandled exception", r"Traceback"],
-        ["error_rate"],
-        "Python AttributeError 'NoneType' object has no attribute production regression rollback",
-        ["docs.python.org"],
-        ["attributeerror", "nonetype", "none", "exception", "rollback"],
-        needs_deployment=True,
-    ),
-    Signature(
-        "downstream_dependency", "Failure propagated from a downstream dependency", "dependency",
-        "Service dependency chain",
-        "This service's errors/latency follow anomalies in a service it depends on.",
-        [r"upstream .* responded 5\d\d", r"upstream request timeout"],
-        ["latency_ms", "error_rate"],
-        "microservices cascading failure upstream 503 timeout circuit breaker",
-        ["learn.microsoft.com", "docs.aws.amazon.com"],
-        ["upstream", "cascading", "circuit breaker", "timeout", "503", "dependency"],
-        dependency_signal=True,
-    ),
-    Signature(
-        "rack_overheating", "Rack overheating from cooling degradation", "physical",
-        "Data-centre cooling (CRAC unit / airflow)",
-        "Rack inlet temperature is above its expected range while cooling equipment reports degraded output; "
-        "server CPU throttling and fan-speed increases can follow.",
-        [r"inlet temperature", r"thermal", r"CRAC", r"cooling", r"fan speed"],
-        [],
-        "data center server rack high inlet temperature CRAC cooling failure troubleshooting ASHRAE recommended range",
-        ["ashrae.org", "dell.com", "hpe.com", "schneider-electric.com", "vertiv.com"],
-        ["inlet", "temperature", "cooling", "crac", "airflow", "thermal", "fan", "ashrae", "throttl"],
-        physical_features=["temperature"],
-        # US EPA ENERGY STAR guidance citing the ASHRAE recommended server-inlet range.
-        reference_url="https://www.energystar.gov/products/data_center_equipment/"
-                      "5-simple-ways-avoid-energy-waste-your-data-center/raise-temperature",
-    ),
-]
+class _Case:
+    """Everything known about one service during the incident."""
+    service: str
+    base: float = 0.0
+    metric_score: float = 0.0
+    driver: str | None = None
+    ranked_on: str | None = None
+    explained_by: list[str] = field(default_factory=list)
+    changes: dict[str, MetricChange] = field(default_factory=dict)
+    logs: list[dict] = field(default_factory=list)  # new or surging, and not about another service
+    problems: list[dict] = field(default_factory=list)
+    release: dict | None = None
+    late_release: dict | None = None
+    physical: list[str] = field(default_factory=list)
+    support: list[int] = field(default_factory=list)
 
 
 def _label(c: float) -> str:
     return "high" if c >= 0.75 else "medium" if c >= 0.5 else "low"
 
 
-def _match(sig: Signature, evidence: list[dict], primary: str, now: datetime) -> Hypothesis | None:
-    logs = [e for e in evidence if e["kind"] == "log"]
-    metrics = [e for e in evidence if e["kind"] == "metric"]
-    deploys = [e for e in evidence if e["kind"] == "deployment" and e["data"].get("status") == "active"]
-    physical = [e for e in evidence if e["kind"] == "physical_telemetry"]
+def _build_cases(evidence: list[dict]) -> tuple[dict[str, _Case], dict[str, dict]]:
+    by_kind: dict[str, list[dict]] = {}
+    for e in evidence:
+        by_kind.setdefault(e["kind"], []).append(e)
+    cases: dict[str, _Case] = {}
 
-    matched_patterns: set[str] = set()
-    support: list[int] = []
-    target = primary
-    sw_services: dict[str, int] = {}  # service -> matched software evidence count
-    for e in logs:
-        for p in sig.log_patterns:
-            if re.search(p, e["content"], re.I):
-                matched_patterns.add(p)
-                support.append(e["id"])
-                sw_services[e["service"]] = sw_services.get(e["service"], 0) + 1
-                if sig.id in ("db_pool_exhaustion", "connection_leak_after_deploy") and "QueuePool" in e["content"]:
-                    target = e["service"] or target
-    matched_metrics: set[str] = set()
-    dep_services: set[str] = set()
-    for e in metrics:
-        hits = [f for f in sig.metric_features if f in e["data"].get("elevated", [])]
-        if hits:
-            matched_metrics.update(hits)
-            support.append(e["id"])
-            sw_services[e["service"]] = sw_services.get(e["service"], 0) + 1
-            if e["service"] != primary:
-                dep_services.add(e["service"])
-    matched_physical: set[str] = set()
-    for e in physical:
-        hits = [f for f in sig.physical_features if f in e["data"].get("out_of_range", [])]
-        if hits:
-            matched_physical.update(hits)
-            support.append(e["id"])
+    def case(name: str) -> _Case:
+        return cases.setdefault(name, _Case(name))
 
-    log_score = min(1.0, len(matched_patterns) / 2) if sig.log_patterns else 0.0
-    metric_score = len(matched_metrics) / len(sig.metric_features) if sig.metric_features else 0.0
-    physical_score = len(matched_physical) / len(sig.physical_features) if sig.physical_features else 0.0
+    configs = {e["service"]: e["data"] for e in by_kind.get("config", [])}
+    dependencies = {svc: list(d.get("dependencies", [])) for svc, d in configs.items()}
+    for e in by_kind.get("log", []):  # "upstream orders-service responded 503" reveals a dependency
+        dependencies.setdefault(e["service"], []).extend(e["data"].get("mentions", []))
+    for e in by_kind.get("physical_telemetry", []):  # a rack explains the services it hosts, not the reverse
+        dependencies[e["service"]] = []
+        for hosted in e["data"].get("hosted_services", []):
+            dependencies.setdefault(hosted, []).append(e["service"])
+        if e["data"].get("out_of_range"):
+            c = case(e["service"])
+            c.physical += e["data"]["out_of_range"]
+            c.support.append(e["id"])
 
-    deployment = None
-    if (sig.needs_deployment or sig.deployment_bonus) and deploys:
-        d = deploys[0]
-        deployment = {"service": d["service"], **{k: d["data"].get(k) for k in ("version", "previous_version", "deployed_at")}}
-        support.append(d["id"])
-    if sig.needs_deployment and not deployment:
-        return None
-    if sig.dependency_signal and not dep_services:
-        return None
-    if sig.physical_features:
-        if not matched_physical:
-            return None
-        confidence = 0.55 * physical_score + 0.3 * log_score + (0.15 if metric_score else 0)
+    for e in by_kind.get("metric", []):
+        changes = {f: MetricChange(**d) for f, d in e["data"].get("changes", {}).items()}
+        if changes:
+            c = case(e["service"])
+            c.changes = changes
+            c.support.append(e["id"])
+    for cand in rank_root_causes({s: c.changes for s, c in cases.items()}, dependencies):
+        c = cases[cand.service]
+        c.metric_score, c.driver, c.ranked_on, c.explained_by = cand.score, cand.driver, cand.feature, cand.explained_by
+
+    for e in by_kind.get("log", []):
+        if e["data"].get("novelty") != "ongoing" and not e["data"].get("mentions"):
+            c = case(e["service"])
+            c.logs.append(e)
+            c.support.append(e["id"])
+    for e in by_kind.get("kubernetes", []):
+        if e["data"]["problems"]:
+            c = case(e["service"])
+            c.problems = e["data"]["problems"]
+            c.support.append(e["id"])
+    for e in by_kind.get("deployment", []):
+        c = cases.get(e["service"])
+        if c is None or e["data"].get("status") not in ("active", "failed"):
+            continue
+        released = datetime.fromisoformat(e["data"]["deployed_at"])
+        starts = [x.onset for x in c.changes.values()] + \
+                 [datetime.fromisoformat(p["since"]).timestamp() for p in c.problems if p.get("since")] + \
+                 [_epoch(lg["data"]["first_seen"]) for lg in c.logs]
+        gap = min(starts) - released.timestamp()
+        info = {"service": e["service"], "gap_s": round(gap), "evidence_id": e["id"],
+                **{k: e["data"].get(k) for k in ("version", "previous_version", "deployed_at")}}
+        if -RELEASE_SLACK.total_seconds() <= gap <= RELEASE_WINDOW.total_seconds():
+            if c.release is None or gap < c.release["gap_s"]:
+                c.release = info
+        elif gap < 0:
+            c.late_release = info
+    for c in cases.values():
+        if c.release:
+            c.support.append(c.release["evidence_id"])
+        c.base = (c.metric_score + LOG_WEIGHT * bool(c.logs) + RELEASE_WEIGHT * bool(c.release)
+                  + PLATFORM_WEIGHT * bool(c.problems or c.physical))
+    return cases, configs
+
+
+def _epoch(iso: str) -> float:
+    ts = datetime.fromisoformat(iso)
+    return (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def _confidence(c: _Case, others: list[_Case]) -> float:
+    """How much independent evidence points at this service, reduced when another service looks similar.
+    A heuristic score, not a probability."""
+    doubt = 1.0
+    doubt *= 1 - 0.55 * min(1.0, c.metric_score / 3)
+    doubt *= 1 - 0.30 * bool(c.logs)
+    doubt *= 1 - 0.35 * bool(c.release)
+    doubt *= 1 - 0.60 * bool(c.problems or c.physical)
+    rival = max((o.base for o in others), default=0.0)
+    separation = 1 - 0.3 * rival / c.base if c.base >= rival else 0.7 * c.base / rival
+    return round(min(0.95, (1 - doubt) * separation), 2)
+
+
+def _hypothesis(c: _Case, others: list[_Case], config: dict) -> Hypothesis:
+    inherited = bool(c.explained_by) and c.driver == c.ranked_on and not (c.problems or c.physical or c.release)
+    reason = c.problems[0]["reason"] if c.problems else None
+    driver = c.changes.get(c.driver) if c.driver else None
+    if c.physical:
+        key, mech, title = "physical", PHYSICAL, f"Rack {' and '.join(sorted(set(c.physical)))} out of range (cooling degradation)"
+    elif reason:
+        key, mech = reason.lower(), PLATFORM_MECHANISMS.get(reason, PLATFORM_OTHER)
+        title = mech.up
     else:
-        if log_score == 0 and metric_score < 0.5:
-            return None
-        confidence = 0.45 * log_score + 0.4 * metric_score
-        if deployment:
-            confidence += 0.15
-        if sig.dependency_signal:
-            confidence = min(confidence, 0.6)
-    if not sig.physical_features and target == primary and primary not in sw_services and sw_services:
-        # e.g. a physical (facility) incident: act on the service the software evidence came from
-        target = max(sw_services, key=sw_services.get) or primary
-    missing = [f"log pattern /{p}/ not observed" for p in sig.log_patterns if p not in matched_patterns][:2]
-    missing += [f"{f} not elevated" for f in sig.metric_features if f not in matched_metrics]
-    title = sig.title
-    if deployment:
-        title += f" ({deployment['service']} {deployment.get('previous_version')} → {deployment.get('version')})"
-        if sig.needs_deployment:
-            target = deployment["service"]
-    if sig.dependency_signal:
-        title += f" ({', '.join(sorted(dep_services))})"
+        key = c.driver or "logs"
+        mech = MECHANISMS[key]
+        title = mech.down if driver and driver.direction == "down" else mech.up
+    category = mech.category
+    if inherited:
+        key, category = "inherited", "dependency"
+        title = f"Symptoms inherited from {c.explained_by[0]}"
+
+    facts = []
+    if driver:
+        facts.append(f"{driver.feature} went from {driver.baseline:g} to {driver.current:g} "
+                     f"({driver.score:g} times its normal spread).")
+    if c.problems:
+        facts.append("Kubernetes reports " + "; ".join(f"{p['reason']} on {p['object']}" for p in c.problems[:3]) + ".")
+    if c.physical:
+        facts.append(f"Physical telemetry is outside its expected range: {', '.join(sorted(set(c.physical)))}.")
+    if c.logs:
+        facts.append(f"{len(c.logs)} error message type(s) are new or surging since the incident began.")
+    if c.release:
+        when = f"{c.release['gap_s']} s after" if c.release["gap_s"] > 0 else "as"
+        facts.append(f"It started {when} release {c.release['previous_version']} → {c.release['version']} went out.")
+        title += f" after release {c.release['previous_version']} → {c.release['version']}"
+    if inherited:
+        facts.append(f"{', '.join(c.explained_by[:3])} changed at the same time and this service depends on it, "
+                     "so its symptoms are explained by that dependency.")
+    elif not c.physical:
+        facts.append("No dependency explains this change." if not c.explained_by else
+                     f"Part of its symptoms is explained by {c.explained_by[0]}.")
+
+    missing = []
+    if not c.logs and not c.physical:
+        missing.append("no new error messages from this service")
+    if c.late_release:
+        missing.append(f"release {c.late_release['version']} went out after the change began, so it is not the trigger")
+    elif not c.release and not c.physical:
+        missing.append("no release shortly before the incident")
+    if not c.changes and not c.physical:
+        missing.append("no significant metric change")
+
+    # Only exception class names leave the system in a web search, never log text.
+    exceptions = list(dict.fromkeys(m.split(".")[-1] for lg in c.logs for m in _EXCEPTION.findall(lg["content"])))[:2]
+    runtime = str((config.get("config") or {}).get("runtime", ""))
+    if c.physical:
+        query = "data center server rack high inlet temperature CRAC cooling failure troubleshooting ASHRAE recommended range"
+    else:
+        platform = f"Kubernetes {reason}" if reason else ""
+        query = " ".join(x for x in (runtime, platform, *exceptions, title.split(" after release")[0] if not inherited else
+                                     "cascading failure upstream timeout circuit breaker", "troubleshooting") if x)
+    domains = [d for k, d in RUNTIME_DOCS.items() if k in f"{runtime} {'kubernetes' if reason else ''}".lower()]
+    confidence = _confidence(c, others)
     return Hypothesis(
-        id=sig.id, title=title, category=sig.category, description=sig.description, component=sig.component,
-        confidence=round(min(confidence, 0.95), 2), confidence_label=_label(confidence),
-        supporting_evidence_ids=sorted(set(support)), missing_signals=missing,
-        research_query=sig.research_query, doc_domains=sig.doc_domains, keywords=sig.keywords,
-        reference_url=sig.reference_url,
-        target_service=target, deployment=deployment,
-    )
+        id=f"{key}-{c.service}"[:64], title=f"{title} on {c.service}" if not c.physical else title, category=category,
+        description=" ".join(facts), component=mech.component, confidence=confidence, confidence_label=_label(confidence),
+        supporting_evidence_ids=sorted(set(c.support)), missing_signals=missing, research_query=query, doc_domains=domains,
+        keywords=[*mech.keywords, *(x.lower() for x in exceptions)],
+        reference_url=PHYSICAL_REFERENCE if c.physical else None, target_service=c.service,
+        deployment={k: c.release[k] for k in ("service", "version", "previous_version", "deployed_at")} if c.release else None)
 
 
-def generate_hypotheses(evidence: list[dict], primary: str) -> list[Hypothesis]:
-    now = datetime.utcnow()
-    out = [h for s in SIGNATURES if (h := _match(s, evidence, primary, now))]
-    return sorted(out, key=lambda h: -h.confidence)
+def generate_hypotheses(evidence: list[dict]) -> list[Hypothesis]:
+    cases, configs = _build_cases(evidence)
+    ranked = sorted((c for c in cases.values() if c.base > 0), key=lambda c: -c.base)
+    return [_hypothesis(c, [o for o in ranked if o is not c], configs.get(c.service, {})) for c in ranked[:MAX_HYPOTHESES]]
 
 
 def run(state: InvestigationState) -> InvestigationState:
     incident_id = state["incident_id"]
-    set_stage(incident_id, "root_cause_analysis", 45, "Correlating evidence against failure signatures", AGENT)
-    hyps = generate_hypotheses(state.get("evidence", []), state["service"])
+    set_stage(incident_id, "root_cause_analysis", 45, "Locating the change that dependencies do not explain", AGENT)
     out = []
-    for h in hyps:
+    for h in generate_hypotheses(state.get("evidence", [])):
         rec = record_evidence(
             incident_id, "hypothesis", "hypothesis", f"rca:{h.id}", h.title,
             f"{h.description} Confidence {h.confidence:.2f} ({h.confidence_label}). "
@@ -225,8 +279,8 @@ def run(state: InvestigationState) -> InvestigationState:
             data=h.model_dump(), service=h.target_service)
         h.evidence_record_id = rec.id
         out.append(h.model_dump())
-    note = f"RCA agent produced {len(out)} hypothesis(es)." if out else \
-        "RCA agent found no signature matching the confirmed evidence; no root cause is asserted."
+    note = f"RCA agent ranked {len(out)} candidate cause(s) from measured changes." if out else \
+        "RCA agent found no significant change in any service in scope; no root cause is asserted."
     return {"hypotheses": out, "notes": [note]}
 
 

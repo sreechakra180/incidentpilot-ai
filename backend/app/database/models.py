@@ -92,10 +92,11 @@ class Integration(TimestampMixin, Base):
     __tablename__ = "integrations"
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    kind: Mapped[str] = mapped_column(String(32), index=True)  # prometheus | loki | opentelemetry | github
+    kind: Mapped[str] = mapped_column(String(32), index=True)  # prometheus | loki | elasticsearch | kubernetes | opentelemetry | github
     name: Mapped[str] = mapped_column(String(128))
     config: Mapped[dict] = mapped_column(JSON, default=dict)  # URL, query templates, etc. (never plaintext secrets)
-    secret_hash: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)  # core/crypto.py; never returned by the API
+    state: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # polling cursors
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     poll_interval_seconds: Mapped[int] = mapped_column(Integer, default=30)
     last_status: Mapped[str] = mapped_column(String(32), default="unverified")

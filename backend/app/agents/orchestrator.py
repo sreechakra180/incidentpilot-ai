@@ -51,7 +51,7 @@ def correlation_report(state: InvestigationState) -> InvestigationState:
     ev = state.get("evidence", [])
     phys = [e for e in ev if e["kind"] == "physical_telemetry"]
     det = (f"Confirmed evidence: {sum(e['kind'] == 'log' for e in ev)} log groups, {sum(e['kind'] == 'metric' for e in ev)} "
-           f"metric deviations, {sum(e['kind'] == 'deployment' for e in ev)} deployments"
+           f"metric records, {sum(e['kind'] == 'deployment' for e in ev)} deployments, {sum(e['kind'] == 'kubernetes' for e in ev)} Kubernetes workloads"
            + (f", {len(phys)} physical telemetry records" if phys else "") + ". ")
     if top:
         s = (f"Most likely cause: {top['title']} (confidence {top['confidence']:.2f}, {top['confidence_label']}), "
@@ -60,7 +60,7 @@ def correlation_report(state: InvestigationState) -> InvestigationState:
         s += (f"{sup} external source(s) describe this failure mechanism; they explain it in general and do not prove "
               f"this incident's cause." if sup else "No retrieved external source specifically supports this hypothesis.")
     else:
-        s = "No failure signature matched the confirmed evidence; the root cause is undetermined."
+        s = "No service in scope changed significantly; the root cause is undetermined."
     summary = det + s
     llm_used, model_name = False, None
     llm_out = llm.write_report({

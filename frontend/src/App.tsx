@@ -5,6 +5,7 @@ import AppMonitor from "./pages/AppMonitor";
 import AuditLogs from "./pages/AuditLogs";
 import AuthPage from "./pages/Auth";
 import Connections from "./pages/Connections";
+import Evaluation from "./pages/Evaluation";
 import Incidents from "./pages/Incidents";
 import Infrastructure from "./pages/Infrastructure";
 import Integrations from "./pages/Integrations";
@@ -89,6 +90,7 @@ export default function App() {
         <Route path="verification" element={<Verification />} />
         <Route path="connections" element={<Connections />} />
         <Route path="apps/:appId" element={<AppMonitor />} />
+        <Route path="evaluation" element={<Evaluation />} />
         <Route path="integrations" element={<Integrations />} />
         <Route path="onboarding" element={<Onboarding />} />
         <Route path="org-settings" element={<OrgSettings />} />

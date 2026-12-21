@@ -9,7 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, not_found, require_api_key, since
+from app.core.security import Principal, get_principal
 from app.database.models import Anomaly, MetricSample, Service
+from app.ml.benchmark import load_results
 from app.ml.evaluation import evaluate
 from app.monitoring.metrics_collector import REAL_SERVICE_NAME
 from app.monitoring.simulator import FEATURES, PROFILES, generate_labeled_dataset
@@ -38,9 +40,9 @@ def detect(req: AnomalyDetectionRequest):
 
 @router.get("/anomalies")
 def anomalies(service: str | None = None, minutes: int = Query(60, ge=1, le=1440), limit: int = Query(200, ge=1, le=2000),
-              db: Session = Depends(get_db)):
-    names = {sv.id: sv.name for sv in db.scalars(select(Service))}
-    stmt = select(Anomaly).where(Anomaly.timestamp >= since(minutes)).order_by(Anomaly.timestamp.desc()).limit(limit)
+              principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
+    names = {sv.id: sv.name for sv in db.scalars(select(Service).where(Service.organization_id == principal.organization_id))}
+    stmt = select(Anomaly).where(Anomaly.timestamp >= since(minutes), Anomaly.service_id.in_(names)).order_by(Anomaly.timestamp.desc()).limit(limit)
     if service:
         sid = next((i for i, n in names.items() if n == service), None)
         if sid is None:
@@ -60,12 +62,12 @@ def status():
 
 
 @router.post("/train", dependencies=[Depends(require_api_key)])
-def train(req: TrainRequest, db: Session = Depends(get_db)):
+def train(req: TrainRequest, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     if req.source == "simulated_baseline":
         if req.service not in PROFILES:
             raise HTTPException(400, "simulated baseline only exists for simulated services")
         return model_registry.train_simulated_baseline(req.service).summary()
-    sv = db.scalar(select(Service).where(Service.name == req.service))
+    sv = db.scalar(select(Service).where(Service.name == req.service, Service.organization_id == principal.organization_id))
     if not sv:
         raise not_found("service")
     rows = list(db.scalars(select(MetricSample).where(MetricSample.service_id == sv.id)
@@ -79,7 +81,7 @@ def train(req: TrainRequest, db: Session = Depends(get_db)):
 
 @router.get("/evaluation")
 def evaluation(service: str | None = None):
-    """Precision/recall on SYNTHETIC labelled simulator data — not production accuracy."""
+    """`real`: measured on recorded telemetry (ml/benchmark.py). `results`: on SYNTHETIC labelled simulator data."""
     names = [service] if service else list(PROFILES)
     out = []
     for name in names:
@@ -95,6 +97,6 @@ def evaluation(service: str | None = None):
             res = evaluate(model, rows, stamps, labels)
             cache.set(key, res, ttl=3600)
         out.append(res)
-    return {"dataset": "synthetic_labelled_simulator",
+    return {"real": load_results(), "dataset": "synthetic_labelled_simulator",
             "disclaimer": "Measured on synthetic fault-injected data from the simulator; not production performance.",
             "results": out}

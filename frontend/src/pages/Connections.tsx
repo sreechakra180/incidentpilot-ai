@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { IntegrationForm } from "../components/IntegrationForm";
 import {
   Button,
   ConnectionStatus,
@@ -112,43 +113,6 @@ export default function ConnectionsPage() {
   const [pubRuntime, setPubRuntime] = useState("http");
   const [healthUrl, setHealthUrl] = useState("");
   const [intervalS, setIntervalS] = useState(30);
-
-  // Cloud Infrastructure State
-  const [infraKind, setInfraKind] = useState<"prometheus" | "loki" | "opentelemetry" | "github">("prometheus");
-  const [infraName, setInfraName] = useState("");
-  const [infraUrl, setInfraUrl] = useState("");
-  const [infraInterval, setInfraInterval] = useState(30);
-
-  const registerInfra = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeProj) {
-      setErr("Select or create a project first.");
-      return;
-    }
-    setBusy(true);
-    setErr(null);
-    try {
-      const created = await post<{ id: number }>(`/projects/${activeProj}/integrations`, {
-        kind: infraKind,
-        name: infraName.trim() || infraKind,
-        config: { url: infraUrl.trim() },
-        poll_interval_seconds: infraInterval,
-      });
-      if (infraUrl.trim() && (infraKind === "prometheus" || infraKind === "loki")) {
-        const res = await post<{ ok: boolean; message: string }>(`/projects/${activeProj}/integrations/${created.id}/test`, {});
-        toast(res.message, res.ok ? "ok" : "bad");
-      } else {
-        toast("Cloud infrastructure integration saved.", "ok");
-      }
-      setInfraName("");
-      setInfraUrl("");
-      setFlow(null);
-    } catch (ex) {
-      setErr(errorMessage(ex));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const activeProj = projId ?? projects?.[0]?.id ?? null;
 
@@ -339,7 +303,7 @@ export default function ConnectionsPage() {
               Connect existing observability infrastructure.
             </p>
             <div className="mt-4 flex flex-wrap gap-1.5">
-              {["Prometheus", "OpenTelemetry", "Grafana Loki"].map((tech) => (
+              {["Kubernetes", "Grafana Loki", "Elasticsearch", "Prometheus", "OpenTelemetry"].map((tech) => (
                 <span key={tech} className="rounded border border-rule bg-navy-950 px-2 py-0.5 text-xs text-mute">
                   {tech}
                 </span>
@@ -622,74 +586,15 @@ export default function ConnectionsPage() {
           className="mb-8"
         >
           <Panel className="p-5 sm:p-6">
-            <form onSubmit={registerInfra} className="space-y-4">
-              <div className="grid gap-4 sm:grid-cols-2">
-                <label className="block text-xs text-mute">
-                  Infrastructure Type
-                  <select
-                    className={`${inputCls} mt-1.5`}
-                    value={infraKind}
-                    onChange={(e) => setInfraKind(e.target.value as typeof infraKind)}
-                  >
-                    <option value="prometheus">Prometheus</option>
-                    <option value="loki">Grafana Loki</option>
-                    <option value="opentelemetry">OpenTelemetry</option>
-                    <option value="github">GitHub Actions (Deployments)</option>
-                  </select>
-                </label>
-                {projects && projects.length > 0 && (
-                  <label className="block text-xs text-mute">
-                    Project
-                    <select
-                      className={`${inputCls} mt-1.5`}
-                      value={activeProj ?? ""}
-                      onChange={(e) => setProjId(Number(e.target.value))}
-                    >
-                      {projects.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.environment})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <label className="block text-xs text-mute">
-                  Integration Name
-                  <input
-                    className={`${inputCls} mt-1.5`}
-                    value={infraName}
-                    onChange={(e) => setInfraName(e.target.value)}
-                    placeholder={`prod-${infraKind}`}
-                  />
-                </label>
-                <label className="block text-xs text-mute">
-                  Poll Interval (seconds)
-                  <input
-                    type="number"
-                    min={10}
-                    max={3600}
-                    className={`${inputCls} mt-1.5`}
-                    value={infraInterval}
-                    onChange={(e) => setInfraInterval(Number(e.target.value))}
-                  />
-                </label>
-              </div>
-              <label className="block text-xs text-mute">
-                Endpoint URL (for Prometheus / Loki)
-                <input
-                  className={`${inputCls} mt-1.5`}
-                  value={infraUrl}
-                  onChange={(e) => setInfraUrl(e.target.value)}
-                  placeholder={infraKind === "loki" ? "https://loki.example.com" : "https://prometheus.example.com"}
-                />
+            {projects && projects.length > 0 && (
+              <label className="mb-3 block text-xs text-mute">
+                Project
+                <select className={`${inputCls} mt-1.5`} value={activeProj ?? ""} onChange={(e) => setProjId(Number(e.target.value))}>
+                  {projects.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.environment})</option>)}
+                </select>
               </label>
-              <div className="flex items-center justify-end gap-2">
-                <Button type="button" onClick={() => setFlow(null)}>Cancel</Button>
-                <Button kind="primary" type="submit" disabled={busy}>
-                  {busy ? "Connecting..." : "Save & Test Infrastructure"}
-                </Button>
-              </div>
-            </form>
+            )}
+            <IntegrationForm projectId={activeProj} onSaved={() => setFlow(null)} />
           </Panel>
         </Section>
       )}

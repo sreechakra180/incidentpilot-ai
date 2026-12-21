@@ -18,6 +18,8 @@ from sklearn.ensemble import IsolationForest
 from app.ml.feature_engineering import FEATURE_CATEGORY, RAW_FEATURES, build_features
 from app.ml.preprocessing import Preprocessor
 
+MIN_SPAN_FOR_TIME_OF_DAY = timedelta(hours=23)
+
 
 class BaseDetector(ABC):
     name: str
@@ -43,8 +45,9 @@ class IsolationForestDetector(BaseDetector):
     def fit(self, Xs, Z):
         self.model.fit(Xs)
         train = self.score(Xs, Z)
-        # Calibrated on normal data: only the most extreme 0.5% of baseline would be flagged.
-        self.threshold = float(max(np.quantile(train, self.quantile) + 0.02, 0.5))
+        # Calibrated on normal data, plus a margin because unseen normal data scores higher than the data the
+        # forest was fitted on. The margin was chosen on real telemetry (ml/benchmark.py, development set).
+        self.threshold = float(max(np.quantile(train, self.quantile) + 0.07, 0.5))
 
     def score(self, Xs, Z):
         return -self.model.score_samples(Xs)  # original IF anomaly score in (0, 1]
@@ -84,13 +87,18 @@ class ServiceAnomalyModel:
     n_samples: int
     pre: Preprocessor = field(default_factory=Preprocessor)
     detectors: list[BaseDetector] = field(default_factory=lambda: [IsolationForestDetector(), ZScoreDetector()])
+    uses_time: bool = True  # models saved before this field existed were trained with it on
 
     @property
     def version(self) -> str:
         return f"{self.service}-{self.source}-{self.trained_at.strftime('%Y%m%d%H%M%S')}"
 
     def fit(self, rows: list[dict], stamps: list[datetime]) -> "ServiceAnomalyModel":
-        X = build_features(rows, stamps)
+        stamps = [t if t.tzinfo else t.replace(tzinfo=timezone.utc) for t in stamps]  # SQLite drops the timezone
+        # Time of day only means something once a whole day has been seen; with less history every later
+        # clock time looks new and raises false alarms.
+        self.uses_time = max(stamps) - min(stamps) >= MIN_SPAN_FOR_TIME_OF_DAY
+        X = build_features(rows, stamps, self.uses_time)
         self.pre.fit(X)
         Xs, Z = self.pre.transform(X), self.pre.zscores(X)
         for d in self.detectors:
@@ -98,7 +106,7 @@ class ServiceAnomalyModel:
         return self
 
     def score_batch(self, rows: list[dict], stamps: list[datetime]) -> list[Detection]:
-        X = build_features(rows, stamps)
+        X = build_features(rows, stamps, self.uses_time)
         Xs, Z = self.pre.transform(X), self.pre.zscores(X)
         per = {d.name: d.score(Xs, Z) for d in self.detectors}
         out = []

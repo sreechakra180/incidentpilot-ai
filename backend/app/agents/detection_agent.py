@@ -24,7 +24,8 @@ def run(state: InvestigationState) -> InvestigationState:
         primary = svc.name
         physical = inc.category.startswith("physical")
         dependencies = list(svc.dependencies or [])
-        dependents = [s.name for s in db.scalars(select(Service)) if primary in (s.dependencies or [])]
+        dependents = [s.name for s in db.scalars(select(Service).where(Service.project_id == inc.project_id))
+                      if primary in (s.dependencies or [])]
         rows = [{"service": svc_names[a.service_id], "ts": a.timestamp, "score": a.score, "category": a.category,
                  "contrib": a.contributing_features, "detector": a.detector, "model": a.model_version} for a in anomalies]
 
@@ -33,7 +34,7 @@ def run(state: InvestigationState) -> InvestigationState:
         return {"service": primary, "scope_services": scope, "abnormal_features": [], "evidence": [],
                 "notes": ["Physical incident: environmental anomalies are reviewed by the physical investigation agent."
                           if physical else
-                          "No software ML anomaly records are linked to this incident; continuing with telemetry review."]}
+                          "No software anomaly records are linked to this incident; continuing with telemetry review."]}
 
     evidence = []
     abnormal: list[dict] = []
@@ -48,10 +49,11 @@ def run(state: InvestigationState) -> InvestigationState:
             abnormal.append({"service": service, "feature": f, "max_z": round(z, 2)})
         content = (f"{len(srows)} anomalous samples between {srows[0]['ts'].isoformat()} and {srows[-1]['ts'].isoformat()}; "
                    f"max anomaly score {max(r['score'] for r in srows):.3f}; elevated features: "
-                   + (", ".join(f"{f} (z={z:.1f})" for f, z in elevated) or "none above z=3"))
+                   + (", ".join(f"{f} (z={z:.1f})" for f, z in elevated) or "none above z=3")
+                   + f"; categories: {', '.join(sorted({r['category'] for r in srows}))}")
         evidence.append(record_evidence(
             incident_id, "confirmed_evidence", "anomaly", f"ml:{srows[-1]['detector']}",
-            f"ML anomalies on {service}", content,
+            f"Anomalies on {service}", content,
             data={"count": len(srows), "categories": sorted({r["category"] for r in srows}),
                   "model_version": srows[-1]["model"], "elevated": dict(elevated)},
             observed_at=srows[-1]["ts"], service=service).model_dump())

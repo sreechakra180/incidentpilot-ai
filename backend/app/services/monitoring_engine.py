@@ -57,7 +57,8 @@ class MonitoringEngine:
             proj = db.scalar(select(Project).where(Project.organization_id == org.id, Project.slug == "default")) if org else None
             org_id = org.id if org else None
             proj_id = proj.id if proj else None
-            existing = {sv.name for sv in db.scalars(select(Service))}
+            existing = {sv.name for sv in db.scalars(select(Service).where(
+                (Service.project_id == proj_id) | Service.project_id.is_(None)))}
             for p in PROFILES.values():
                 if p.name not in existing:
                     db.add(Service(organization_id=org_id, project_id=proj_id, name=p.name, display_name=p.display_name,
@@ -94,7 +95,9 @@ class MonitoringEngine:
             opened: list[int] = []
             anomalies = 0
             with session_scope() as db:
-                services = {sv.name: sv for sv in db.scalars(select(Service))}
+                # Built-in services only: a tenant's service may have the same name.
+                services = {sv.name: sv for sv in db.scalars(select(Service).where(
+                    Service.is_simulated.is_(True) | (Service.name == REAL_SERVICE_NAME)))}
                 for ev in simulator.drain_events():
                     if ev["type"] == "deployment":
                         svc = services[ev["service"]]
@@ -137,7 +140,7 @@ class MonitoringEngine:
                 db.flush()
 
                 for svc, _, simulated in batch:
-                    flags = self._recent_flags(db, svc.id, s.incident_window)
+                    flags = incident_service.recent_flags(db, svc.id)
                     svc.status = derive_status(flags)
                     SERVICE_HEALTH.labels(svc.name, str(simulated).lower()).set(
                         {"healthy": 1, "degraded": 0.5, "down": 0}[svc.status])
@@ -160,14 +163,6 @@ class MonitoringEngine:
         for inc_id in opened:
             self.dispatch_investigation(inc_id)
         return {"anomalies": anomalies, "incidents_opened": opened}
-
-    def _recent_flags(self, db, service_id: int, window: int) -> list[bool]:
-        sample_ids = list(db.scalars(select(MetricSample.id).where(MetricSample.service_id == service_id)
-                                     .order_by(MetricSample.timestamp.desc()).limit(window)))
-        if not sample_ids:
-            return []
-        flagged = set(db.scalars(select(Anomaly.metric_sample_id).where(Anomaly.metric_sample_id.in_(sample_ids))))
-        return [sid in flagged for sid in reversed(sample_ids)]
 
     def _maybe_train_real(self, db, svc: Service) -> None:
         if model_registry.get(svc.name):

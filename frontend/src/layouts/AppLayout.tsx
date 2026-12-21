@@ -17,6 +17,7 @@ import {
   Settings,
   ShieldCheck,
   Siren,
+  Target,
   Thermometer,
   User,
   Users,
@@ -44,6 +45,7 @@ const CORE_GROUPS: [string, NavItem[]][] = [
       ["/investigation", "AI Investigation", FileSearch],
       ["/remediation", "Remediation", Wrench],
       ["/verification", "Recovery Verification", ClipboardCheck],
+      ["/evaluation", "Model Evaluation", Target],
     ],
   ],
   [

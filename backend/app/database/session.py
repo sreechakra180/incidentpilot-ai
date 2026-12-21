@@ -52,6 +52,7 @@ def _ensure_columns() -> None:
         ],
         "incidents": [("organization_id", "INTEGER"), ("project_id", "INTEGER")],
         "audit_logs": [("organization_id", "INTEGER"), ("project_id", "INTEGER")],
+        "integrations": [("secret_encrypted", "TEXT"), ("state", "JSON")],
         "agent_registrations": [("revoked_at", "DATETIME")],
         "users": [("onboarding_completed", "BOOLEAN DEFAULT 0")],
     }

@@ -1,0 +1,171 @@
+# storefront -> cart -> inventory: small real HTTP services under constant load, plus Loki for their logs.
+# LEAK_KB makes a service keep that much memory per request: a real leak that ends in a real OOM kill.
+apiVersion: v1
+kind: Namespace
+metadata: {name: shop}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: app, namespace: shop}
+data:
+  server.py: |
+    import json, os, sys, threading, time, urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    NAME, UPSTREAM = os.environ["SERVICE"], os.environ.get("UPSTREAM_URL")
+    LEAK, kept = int(os.environ.get("LEAK_KB", 0)) * 1024, []
+
+    def log(level, message):
+        line = f"{level} {message}"
+        print(line, flush=True)
+        body = {"streams": [{"stream": {"service_name": NAME, "level": level.lower()}, "values": [[str(time.time_ns()), line]]}]}
+        try:
+            urllib.request.urlopen(urllib.request.Request(os.environ["LOKI_URL"] + "/loki/api/v1/push", json.dumps(body).encode(),
+                                                          {"Content-Type": "application/json"}), timeout=2)
+        except OSError as exc:
+            print(f"WARN log push failed: {exc}", file=sys.stderr, flush=True)
+
+    def call_upstream():
+        try:
+            urllib.request.urlopen(UPSTREAM, timeout=2).read()
+            return True
+        except OSError as exc:
+            log("ERROR", f"request to {UPSTREAM} failed: {exc}")
+            return False
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if LEAK and self.path == "/":
+                kept.append(bytearray(LEAK))
+            ok = self.path == "/healthz" or not UPSTREAM or call_upstream()
+            self.send_response(200 if ok else 502)
+            self.end_headers()
+            self.wfile.write(b"ok" if ok else b"upstream failed")
+
+        def log_message(self, *args):
+            pass
+
+    def load():
+        while True:
+            call_upstream()
+            time.sleep(0.5)
+
+    log("INFO", f"{NAME} started")
+    if os.environ.get("GENERATE_LOAD"):
+        threading.Thread(target=load, daemon=True).start()
+    ThreadingHTTPServer(("", 8080), Handler).serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: storefront, namespace: shop}
+spec:
+  selector: {matchLabels: {app: storefront}}
+  template:
+    metadata: {labels: {app: storefront}}
+    spec:
+      volumes: [{name: app, configMap: {name: app}}]
+      containers:
+        - name: app
+          image: python:3.11-alpine
+          command: [python, /app/server.py]
+          env:
+            - {name: SERVICE, value: storefront}
+            - {name: UPSTREAM_URL, value: "http://cart:8080/"}
+            - {name: GENERATE_LOAD, value: "1"}
+            - {name: LOKI_URL, value: "http://loki.observability:3100"}
+          volumeMounts: [{name: app, mountPath: /app}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 200m, memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cart, namespace: shop}
+spec:
+  selector: {matchLabels: {app: cart}}
+  template:
+    metadata: {labels: {app: cart}}
+    spec:
+      volumes: [{name: app, configMap: {name: app}}]
+      containers:
+        - name: app
+          image: python:3.11-alpine
+          command: [python, /app/server.py]
+          env:
+            - {name: SERVICE, value: cart}
+            - {name: UPSTREAM_URL, value: "http://inventory:8080/"}
+            - {name: LOKI_URL, value: "http://loki.observability:3100"}
+          volumeMounts: [{name: app, mountPath: /app}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 200m, memory: 64Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: inventory, namespace: shop}
+spec:
+  selector: {matchLabels: {app: inventory}}
+  template:
+    metadata: {labels: {app: inventory}}
+    spec:
+      volumes: [{name: app, configMap: {name: app}}]
+      containers:
+        - name: app
+          image: python:3.11-alpine
+          command: [python, /app/server.py]
+          env:
+            - {name: SERVICE, value: inventory}
+            - {name: LOKI_URL, value: "http://loki.observability:3100"}
+          volumeMounts: [{name: app, mountPath: /app}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 3}
+          resources: {requests: {cpu: 20m, memory: 32Mi}, limits: {cpu: 200m, memory: 64Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: cart, namespace: shop}
+spec: {selector: {app: cart}, ports: [{port: 8080}]}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: inventory, namespace: shop}
+spec: {selector: {app: inventory}, ports: [{port: 8080}]}
+---
+# What IncidentPilot needs: read-only, this namespace only, no Secrets or ConfigMaps.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: incidentpilot, namespace: shop}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: incidentpilot-read, namespace: shop}
+rules:
+  - {apiGroups: [""], resources: [pods, events], verbs: [get, list]}
+  - {apiGroups: [apps], resources: [deployments, replicasets, statefulsets], verbs: [get, list]}
+  - {apiGroups: [metrics.k8s.io], resources: [pods], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: incidentpilot-read, namespace: shop}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: incidentpilot-read}
+subjects: [{kind: ServiceAccount, name: incidentpilot, namespace: shop}]
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: observability}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: loki, namespace: observability}
+spec:
+  selector: {matchLabels: {app: loki}}
+  template:
+    metadata: {labels: {app: loki}}
+    spec:
+      containers:
+        - name: loki
+          image: grafana/loki:3.7.11
+          args: [-config.file=/etc/loki/local-config.yaml]
+          ports: [{containerPort: 3100, hostPort: 3100}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: loki, namespace: observability}
+spec: {selector: {app: loki}, ports: [{port: 3100}]}

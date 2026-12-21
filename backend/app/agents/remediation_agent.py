@@ -2,6 +2,8 @@
 Nothing is executed here; every proposal waits for human approval."""
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from app.agents.common import record_evidence, set_stage
 from app.agents.state import InvestigationState, Recommendation
 from app.database.models import Incident, Service
@@ -12,58 +14,50 @@ from app.services.remediation_service import RemediationError, propose
 AGENT = "remediation_agent"
 
 
-def _plan_for(h: dict, primary: str) -> list[tuple[str, str, dict, str]]:
-    """(action_type, target, params, reason) per hypothesis — deterministic mapping."""
-    t = h["target_service"]
+ADVICE = {
+    "database": "Keep replicas × (pool_size + max_overflow) below the database's max_connections minus reserved slots; "
+                "ensure sessions are closed (context managers) and set pool_pre_ping / pool_recycle.",
+    "memory": "Capture a heap profile before the next restart, compare usage with the container memory limit, and alert at 80%.",
+    "compute": "Inspect hot endpoints/workers and increase horizontal replica count or CPU limits.",
+    "disk": "Find what is growing (logs, temp files, table bloat), apply retention or rotation, and expand the volume if growth is legitimate.",
+    "network": "Compare traffic by client and route; apply rate limits if it is unexpected, or add capacity if it is legitimate.",
+    "application": "Inspect the new error messages and slow requests cited as evidence, and the code path they come from.",
+    "dependency": "Remediate the failing dependency first; consider a circuit breaker / timeout budget on this service.",
+    "image": "Check that the image tag exists and that the namespace has valid imagePullSecrets.",
+    "configuration": "Check that every ConfigMap and Secret the pod references exists and has the expected keys.",
+    "capacity": "Compare the pod's resource requests, node selectors and taints with free node capacity.",
+}
+
+
+def _plan_for(h: dict, can_act: bool) -> list[tuple[str, str, dict, str]]:
+    """(action_type, target, params, reason) per hypothesis — deterministic mapping from the mechanism.
+    `can_act`: simulated target and the most likely cause; everything else only gets a recommendation."""
+    t, category, release = h["target_service"], h["category"], h.get("deployment")
     ev = ", ".join(f"E{i}" for i in h["supporting_evidence_ids"][:6])
-    hid = h["id"]
-    if hid == "connection_leak_after_deploy":
-        d = h["deployment"]
-        return [("rollback_deployment", d["service"], {},
-                 f"Connection usage rose after release {d['version']} ({ev}); rolling back removes the suspected leak."),
-                ("restart_service", d["service"], {}, f"Restart releases leaked connections immediately ({ev}); temporary relief only.")]
-    if hid == "db_pool_exhaustion":
-        out = []
-        if h.get("deployment"):
-            d = h["deployment"]
-            out.append(("rollback_deployment", d["service"], {},
-                        f"Pool exhaustion began after release {d['version']} ({ev})."))
-        out += [("restart_service", t, {}, f"Recycle the exhausted pool on {t} ({ev}); temporary relief only."),
-                ("inspect_db_connection_settings", t, {}, "Confirm pool_size × replicas against PostgreSQL max_connections."),
-                ("config_recommendation", t, {"recommendation":
-                    "Keep replicas × (pool_size + max_overflow) below PostgreSQL max_connections minus reserved slots; "
-                    "ensure sessions are closed (context managers) and set pool_pre_ping / pool_recycle."},
-                 "Prevents recurrence; based on the configuration evidence and official pool documentation.")]
-        return out
-    if hid == "memory_leak":
-        return [("restart_service", t, {}, f"Restart clears leaked memory ({ev}); the leak itself still needs a code fix."),
-                ("config_recommendation", t, {"recommendation":
-                    "Capture a heap profile before the next restart and set a memory limit alert at 80%."}, "Prevents recurrence.")]
-    if hid == "cpu_saturation":
-        replicas = min(10, simulator.services[t].replicas + 2) if t in simulator.services else 4
-        return [("scale_service", t, {"replicas": replicas}, f"CPU and latency elevated on {t} ({ev}); add capacity."),
-                ("config_recommendation", t, {"recommendation":
-                    "Inspect hot endpoints/workers and increase horizontal replica count or CPU limits."},
-                 "Safe read-only recommendation when automated scaling is gated.")]
-    if hid == "deployment_regression":
-        d = h["deployment"]
-        return [("rollback_deployment", d["service"], {}, f"Errors began after release {d['version']} ({ev})."),
-                ("config_recommendation", primary, {"recommendation":
-                    f"Review release {d['version']} diff and roll back if error rates persist."},
-                 "Safe read-only recommendation.")]
-    if hid == "downstream_dependency":
-        return [("config_recommendation", primary, {"recommendation":
-                 "Remediate the failing dependency first; consider a circuit breaker / timeout budget on this service."},
-                 "This service is a victim of a downstream failure; fix the dependency incident.")]
-    if hid == "rack_overheating":
+    if category == "physical":
         return [("restore_cooling", t, {},
-                 f"Rack inlet temperature out of range while the CRAC unit reports degraded output ({ev}); "
-                 "restoring cooling addresses the cause. Simulated facility only."),
+                 f"Rack telemetry is out of range ({ev}); restoring cooling addresses the cause. Simulated facility only."),
                 ("config_recommendation", t, {"recommendation":
                  "Dispatch an on-site check of the CRAC unit and rack airflow (blanking panels, blocked vents); "
                  "consider migrating workloads off the affected rack until inlet temperature is back in range."},
                  f"Physical temperature out of range ({ev}); software actions cannot fix cooling.")]
-    return []
+    out: list[tuple[str, str, dict, str]] = []
+    advice = ADVICE[category]
+    if release:
+        change = f"release {release['previous_version']} → {release['version']}"
+        if can_act:
+            out.append(("rollback_deployment", t, {}, f"The change began right after {change} ({ev})."))
+        else:
+            advice = f"Roll back {change}, the most recent change before the incident. {advice}"
+    if can_act and category in ("database", "memory"):
+        out.append(("restart_service", t, {}, f"Restart releases held connections/memory ({ev}); temporary relief only."))
+    if can_act and category == "database":
+        out.append(("inspect_db_connection_settings", t, {}, "Confirm pool_size × replicas against the database's max_connections."))
+    if can_act and category == "compute":
+        replicas = min(10, simulator.services[t].replicas + 2) if t in simulator.services else 4
+        out.append(("scale_service", t, {"replicas": replicas}, f"CPU saturated on {t} ({ev}); add capacity."))
+    out.append(("config_recommendation", t, {"recommendation": advice}, f"Read-only recommendation based on {ev}."))
+    return out
 
 
 def run(state: InvestigationState) -> InvestigationState:
@@ -74,10 +68,11 @@ def run(state: InvestigationState) -> InvestigationState:
     rank = 1
     with session_scope() as db:
         inc = db.get(Incident, incident_id)
-        for h in state.get("hypotheses", []):
+        simulated = dict(db.execute(select(Service.name, Service.is_simulated).where(Service.project_id == inc.project_id)).all())
+        for i, h in enumerate(state.get("hypotheses", [])):
             if h["confidence"] < 0.2:
                 continue
-            for atype, target, params, reason in _plan_for(h, state["service"]):
+            for atype, target, params, reason in _plan_for(h, i == 0 and simulated.get(h["target_service"], False)):
                 try:
                     a = propose(db, inc, atype, target, params, f"[{h['title']}] {reason}", rank, h["id"])
                     recs.append(Recommendation(action_id=a.id, action_type=atype, target_service=target,
@@ -85,20 +80,6 @@ def run(state: InvestigationState) -> InvestigationState:
                     rank += 1
                 except RemediationError as exc:
                     errors.append(f"{atype} on {target} rejected by validation: {exc}")
-        if not recs and state.get("hypotheses"):
-            top = state["hypotheses"][0]
-            try:
-                a = propose(
-                    db, inc, "config_recommendation", state["service"],
-                    {"recommendation": f"Investigate '{top['title']}' on {state['service']}: inspect recent errors, resource limits, and dependencies."},
-                    f"[{top['title']}] Safe advisory remediation generated from confirmed incident signals.",
-                    rank, top["id"],
-                )
-                recs.append(Recommendation(action_id=a.id, action_type="config_recommendation",
-                                           target_service=state["service"], risk_level=a.risk_level,
-                                           hypothesis_id=top["id"]).model_dump())
-            except RemediationError as exc:
-                errors.append(f"fallback config_recommendation rejected: {exc}")
         inc.status = "awaiting_approval" if recs else "investigated"
         titles = {a.id: a.title for a in inc.actions}
     for r in recs:

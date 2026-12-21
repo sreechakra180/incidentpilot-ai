@@ -33,16 +33,38 @@ def _is_forbidden_ip(ip_str: str) -> bool:
     )
 
 
+def _is_never_allowed(ip_str: str) -> bool:
+    """Cloud metadata (link-local) and non-unicast addresses stay blocked even for self-hosted installs."""
+    ip = ipaddress.ip_address(ip_str)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_link_local or ip.is_multicast or ip.is_unspecified
+
+
+def validate_integration_url(url: str) -> str:
+    """Connector endpoints: public only, unless the operator allowed private networks."""
+    from app.core.config import get_settings
+
+    if not get_settings().allow_private_integration_urls:
+        return validate_public_url(url)
+    return _validate(url, _is_never_allowed)
+
+
 def validate_public_url(url: str) -> str:
     """Validate that `url` uses http/https and does not resolve to private/loopback/metadata IPs."""
+    host = (urlparse(url.strip()).hostname or "").lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        raise SSRFError("Localhost and .local addresses are not permitted for public URL monitoring")
+    return _validate(url, _is_forbidden_ip)
+
+
+def _validate(url: str, forbidden) -> str:
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
         raise SSRFError("Only http:// and https:// URLs are allowed")
     host = parsed.hostname
     if not host:
         raise SSRFError("URL must include a hostname")
-    if host.lower() in ("localhost", "localhost.localdomain") or host.lower().endswith(".local"):
-        raise SSRFError("Localhost and .local addresses are not permitted for public URL monitoring")
     try:
         infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
     except socket.gaierror as exc:
@@ -51,7 +73,7 @@ def validate_public_url(url: str) -> str:
         raise SSRFError(f"No DNS records found for '{host}'")
     for info in infos:
         addr = info[4][0]
-        if _is_forbidden_ip(addr):
+        if forbidden(addr):
             raise SSRFError(f"Blocked private/reserved IP address ({addr}) for SSRF protection")
     return url.strip()
 

@@ -1,73 +1,55 @@
-"""External Grafana Loki LogQL client for real application log retrieval."""
+"""Grafana Loki connector: pulls warning/error lines with LogQL."""
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+import time
+from datetime import datetime, timezone
 
-import httpx
+from app.integrations.connector import Connector
 
-from app.core.logging import get_logger
-
-log = get_logger(__name__)
-ERROR_PATTERN = re.compile(r"(exception|traceback|timeout|timed out|connection refused|pool exhausted|fatal|error)", re.I)
-
-
-def check_loki(base_url: str, timeout: float = 5.0) -> tuple[bool, str]:
-    if not base_url:
-        return False, "Loki URL is not configured"
-    url = base_url.rstrip("/")
-    try:
-        r = httpx.get(f"{url}/ready", timeout=timeout)
-        if r.status_code < 400:
-            return True, "Loki is reachable"
-        return False, f"HTTP {r.status_code}"
-    except Exception as exc:
-        return False, str(exc)[:200]
+PAGE = 1000
+FIRST_LOOKBACK_S = 300
+MAX_LOOKBACK_S = 3600  # after an outage, resume at most this far back
+PROBLEM_FILTER = '|~ "(?i)(warn|error|fatal|critical|exception|traceback|panic|timed? ?out|refused|denied|killed)"'
+SERVICE_LABELS = ("service_name", "app", "app_kubernetes_io_name", "service", "container", "job")
+_LEVELS = (("FATAL", re.compile(r"\b(fatal|critical|panic)\b", re.I)),
+           ("ERROR", re.compile(r"\berror\b|exception|traceback|timed? ?out|refused|denied|killed", re.I)),
+           ("WARN", re.compile(r"\bwarn(ing)?\b", re.I)))
 
 
-def _classify_level(line: str) -> str:
-    low = line.lower()
-    if "fatal" in low or "critical" in low:
-        return "FATAL"
-    if "error" in low or "exception" in low or "traceback" in low or "timeout" in low:
-        return "ERROR"
-    if "warn" in low:
-        return "WARN"
-    return "INFO"
+def classify_level(line: str, declared: str | None = None) -> str:
+    """Level from the log store if it declares one, else from the line."""
+    d = (declared or "").upper()
+    if d in ("FATAL", "CRITICAL", "ERROR", "WARN", "INFO", "DEBUG"):
+        return d
+    if d in ("WARNING", "ERR", "EMERGENCY", "ALERT"):
+        return "WARN" if d == "WARNING" else "ERROR" if d == "ERR" else "FATAL"
+    return next((name for name, rx in _LEVELS if rx.search(line)), "INFO")
 
 
-def query_loki_logs(base_url: str, service_name: str, minutes: int = 30, limit: int = 100,
-                    timeout: float = 8.0) -> list[dict]:
-    """Query Loki /loki/api/v1/query_range for a service and extract error/timeout signals."""
-    if not base_url:
-        return []
-    url = base_url.rstrip("/")
-    end = datetime.now(timezone.utc)
-    start = end - timedelta(minutes=minutes)
-    params = {
-        "query": f'{{service="{service_name}"}}',
-        "start": str(int(start.timestamp() * 1e9)),
-        "end": str(int(end.timestamp() * 1e9)),
-        "limit": limit,
-    }
-    try:
-        r = httpx.get(f"{url}/loki/api/v1/query_range", params=params, timeout=timeout)
-        if r.status_code != 200:
-            return []
-        streams = ((r.json().get("data") or {}).get("result")) or []
-        out: list[dict] = []
-        for stream in streams:
-            labels = stream.get("stream") or {}
-            for ts_ns, msg in stream.get("values") or []:
-                ts = datetime.fromtimestamp(int(ts_ns) / 1e9, tz=timezone.utc)
-                out.append({
-                    "timestamp": ts,
-                    "level": labels.get("level", _classify_level(msg)).upper(),
-                    "message": msg[:2000],
-                    "has_error_pattern": bool(ERROR_PATTERN.search(msg)),
-                    "attributes": labels,
-                })
-        return out
-    except Exception as exc:
-        log.warning("loki query failed for %s: %s", url, exc)
-        return []
+def check(c: Connector, config: dict) -> str:
+    labels = c.request("GET", "/loki/api/v1/labels").get("data") or []
+    return f"Loki is reachable ({len(labels)} labels visible)"
+
+
+def fetch(c: Connector, config: dict, state: dict) -> tuple[list[dict], dict]:
+    """Lines after the cursor, oldest first, and the new cursor."""
+    now = time.time_ns()
+    start = max(int(state.get("cursor") or now - FIRST_LOOKBACK_S * 10 ** 9), now - MAX_LOOKBACK_S * 10 ** 9)
+    selector = config.get("selector") or '{service_name=~".+"}'
+    data = c.request("GET", "/loki/api/v1/query_range", params={
+        "query": f"{selector} {PROBLEM_FILTER}", "start": str(start), "end": str(now), "limit": PAGE, "direction": "forward"})
+    preferred = config.get("service_label")
+    out, last = [], start - 1
+    for stream in (data.get("data") or {}).get("result") or []:
+        labels = stream.get("stream") or {}
+        service = next((labels[k] for k in ((preferred,) if preferred else SERVICE_LABELS) if labels.get(k)), None)
+        for value in stream.get("values") or []:
+            ts, line = int(value[0]), value[1]
+            last = max(last, ts)
+            if service:
+                out.append({"service": service, "timestamp": datetime.fromtimestamp(ts / 1e9, tz=timezone.utc),
+                            "level": classify_level(line, labels.get("detected_level") or labels.get("level")),
+                            "message": line, "attributes": {"source": "loki", **labels}})
+    out.sort(key=lambda x: x["timestamp"])
+    return out, {"cursor": str(last + 1)}

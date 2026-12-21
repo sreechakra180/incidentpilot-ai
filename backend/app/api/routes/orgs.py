@@ -9,11 +9,15 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.crypto import encrypt
 from app.core.security import Principal, generate_ingestion_token, get_principal, hash_token, require_auth, require_role
+from app.core.ssrf import SSRFError, validate_integration_url
 from app.database.models import IngestionToken, Integration, Organization, OrganizationMember, Project, User
 from app.database.session import get_db
+from app.integrations.connector import ConnectorError
 from app.schemas import row
 from app.services.audit_service import audit
+from app.services.connector_service import CONFIGS, forget_workloads, poll, validate_config
 
 router = APIRouter(prefix="/api", tags=["organizations"])
 
@@ -60,10 +64,10 @@ class CreateTokenRequest(BaseModel):
 
 
 class CreateIntegrationRequest(BaseModel):
-    kind: str = Field(pattern="^(prometheus|loki|opentelemetry|github)$")
+    kind: str = Field(pattern="^(prometheus|loki|elasticsearch|kubernetes|opentelemetry|github)$")
     name: str = Field(min_length=2, max_length=128)
     config: dict = Field(default_factory=dict)
-    secret: str | None = None
+    secret: str | None = Field(default=None, max_length=8000)  # token, API key or "user:password"
     poll_interval_seconds: int = Field(default=30, ge=10, le=3600)
     enabled: bool = True
 
@@ -262,48 +266,70 @@ def revoke_token(project_id: int, token_id: int, principal: Principal = Depends(
 
 # ---------------- Integrations ----------------
 
+def _integration_view(i: Integration) -> dict:
+    return {**row(i, ("secret_encrypted", "state")), "has_secret": bool(i.secret_encrypted)}
+
+
+def _integration(db: Session, project_id: int, integration_id: int, org_id: int) -> Integration:
+    _project_for_org(db, project_id, org_id)
+    item = db.get(Integration, integration_id)
+    if not item or item.project_id != project_id:
+        raise HTTPException(status_code=404, detail="integration not found")
+    return item
+
+
 @router.get("/projects/{project_id}/integrations")
 def list_integrations(project_id: int, principal: Principal = Depends(get_principal), db: Session = Depends(get_db)):
     _project_for_org(db, project_id, principal.organization_id)
     items = list(db.scalars(select(Integration).where(Integration.project_id == project_id).order_by(Integration.id)))
-    return [row(i, ("secret_hash",)) for i in items]
+    return [_integration_view(i) for i in items]
 
 
 @router.post("/projects/{project_id}/integrations", status_code=201, dependencies=[Depends(require_role("developer"))])
 def create_integration(project_id: int, req: CreateIntegrationRequest, principal: Principal = Depends(get_principal),
                        db: Session = Depends(get_db)):
     _project_for_org(db, project_id, principal.organization_id)
-    sh = hash_token(req.secret) if req.secret else None
-    item = Integration(project_id=project_id, kind=req.kind, name=req.name.strip(), config=req.config,
-                       secret_hash=sh, poll_interval_seconds=req.poll_interval_seconds, enabled=req.enabled)
+    config = req.config
+    if req.kind in CONFIGS:
+        try:
+            config = validate_config(req.kind, req.config, bool(req.secret))
+            validate_integration_url(config["url"])
+        except (ConnectorError, SSRFError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+    item = Integration(project_id=project_id, kind=req.kind, name=req.name.strip(), config=config,
+                       secret_encrypted=encrypt(req.secret) if req.secret else None,
+                       poll_interval_seconds=req.poll_interval_seconds, enabled=req.enabled)
     db.add(item)
     db.flush()
     audit(db, principal.username, "integration.created", "integration", req.kind,
           organization_id=principal.organization_id, project_id=project_id)
     db.commit()
-    return row(item, ("secret_hash",))
+    return _integration_view(item)
 
 
 @router.post("/projects/{project_id}/integrations/{integration_id}/test", dependencies=[Depends(require_role("developer"))])
 def test_integration(project_id: int, integration_id: int, principal: Principal = Depends(get_principal),
                      db: Session = Depends(get_db)):
-    _project_for_org(db, project_id, principal.organization_id)
-    item = db.get(Integration, integration_id)
-    if not item or item.project_id != project_id:
-        raise HTTPException(status_code=404, detail="integration not found")
-    from app.integrations.loki import check_loki
-    from app.integrations.prometheus import check_prometheus
+    """Connect now and store what the source returns, as a scheduled poll would."""
+    item = _integration(db, project_id, integration_id, principal.organization_id)
+    if item.kind not in CONFIGS:
+        item.last_status, item.last_error, item.last_checked_at = "connected", None, datetime.now(timezone.utc)
+        db.commit()
+        return {"id": item.id, "kind": item.kind, "ok": True, "status": item.last_status,
+                "message": f"{item.kind} configuration saved (push-based ingestion)"}
+    res = poll(item.id)
+    db.refresh(item)
+    return {"id": item.id, "kind": item.kind, "ok": res["ok"], "status": item.last_status, "message": res["message"]}
 
-    now = datetime.now(timezone.utc)
-    url = (item.config or {}).get("url", "")
-    if item.kind == "prometheus":
-        ok, msg = check_prometheus(url)
-    elif item.kind == "loki":
-        ok, msg = check_loki(url)
-    else:
-        ok, msg = True, f"{item.kind} configuration saved (push-based ingestion)"
-    item.last_status = "connected" if ok else "unreachable"
-    item.last_error = None if ok else msg
-    item.last_checked_at = now
+
+@router.delete("/projects/{project_id}/integrations/{integration_id}", status_code=204,
+               dependencies=[Depends(require_role("developer"))])
+def delete_integration(project_id: int, integration_id: int, principal: Principal = Depends(get_principal),
+                       db: Session = Depends(get_db)):
+    """Remove the connection and its credential. Telemetry already collected is kept."""
+    item = _integration(db, project_id, integration_id, principal.organization_id)
+    forget_workloads(db, item)
+    db.delete(item)
+    audit(db, principal.username, "integration.deleted", "integration", item.kind,
+          organization_id=principal.organization_id, project_id=project_id)
     db.commit()
-    return {"id": item.id, "kind": item.kind, "ok": ok, "status": item.last_status, "message": msg}

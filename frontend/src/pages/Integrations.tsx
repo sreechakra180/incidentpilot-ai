@@ -1,13 +1,15 @@
-import { KeyRound, Plug, RefreshCw, Trash2 } from "lucide-react";
+import { KeyRound, RefreshCw, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { IntegrationForm } from "../components/IntegrationForm";
 import { Button, ErrorNote, PageHeader, Panel, Section, inputCls } from "../components/ui";
 import { useToast } from "../context/ToastContext";
 import { usePoll } from "../hooks/usePoll";
-import { API_ORIGIN, errorMessage, get, post } from "../services/api";
+import { API_ORIGIN, del, errorMessage, get, post } from "../services/api";
+import { ago, humanize } from "../utils/format";
 
 interface Project { id: number; name: string; environment: string }
 interface Token { id: number; name: string; token_prefix: string; created_by: string; revoked_at: string | null; last_used_at: string | null }
-interface Integration { id: number; kind: string; name: string; config: { url?: string }; last_status: string; last_error: string | null }
+interface Integration { id: number; kind: string; name: string; config: { url?: string }; last_status: string; last_error: string | null; last_checked_at: string | null }
 
 export default function IntegrationsPage() {
   const toast = useToast();
@@ -22,9 +24,6 @@ export default function IntegrationsPage() {
 
   const [tokName, setTokName] = useState("prod-collector");
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
-  const [intKind, setIntKind] = useState<"prometheus" | "loki" | "opentelemetry" | "github">("prometheus");
-  const [intName, setIntName] = useState("");
-  const [intUrl, setIntUrl] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
   const createToken = async () => {
@@ -57,18 +56,6 @@ export default function IntegrationsPage() {
     } catch (e) { toast(errorMessage(e), "bad"); }
   };
 
-  const addIntegration = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeProj) return;
-    try {
-      await post(`/projects/${activeProj}/integrations`, { kind: intKind, name: intName || intKind, config: { url: intUrl } });
-      setIntName("");
-      setIntUrl("");
-      toast("Integration saved.", "ok");
-      refInt();
-    } catch (ex) { toast(errorMessage(ex), "bad"); }
-  };
-
   const testInt = async (id: number) => {
     if (!activeProj) return;
     try {
@@ -78,9 +65,18 @@ export default function IntegrationsPage() {
     } catch (ex) { toast(errorMessage(ex), "bad"); }
   };
 
+  const removeInt = async (i: Integration) => {
+    if (!activeProj || !window.confirm(`Remove "${i.name}"? Its stored credential is deleted; telemetry already collected is kept.`)) return;
+    try {
+      await del(`/projects/${activeProj}/integrations/${i.id}`);
+      toast("Integration removed.", "ok");
+      refInt();
+    } catch (ex) { toast(errorMessage(ex), "bad"); }
+  };
+
   return (
     <>
-      <PageHeader title="Integrations & Ingestion" intro="Connect Prometheus, Loki, OpenTelemetry, and GitHub Actions with hashed project tokens." />
+      <PageHeader title="Integrations & Ingestion" intro="Read from Kubernetes, Loki, Elasticsearch and Prometheus, or push telemetry with a project token." />
       <ErrorNote error={err} />
 
       {projects && projects.length > 0 && (
@@ -126,29 +122,19 @@ export default function IntegrationsPage() {
 
         <Section title="External Observability Connections">
           <Panel className="p-4">
-            <form onSubmit={addIntegration} className="flex flex-col gap-2">
-              <div className="flex gap-2">
-                <select className={inputCls} value={intKind} onChange={(e) => setIntKind(e.target.value as typeof intKind)}>
-                  <option value="prometheus">Prometheus</option>
-                  <option value="loki">Grafana Loki</option>
-                  <option value="opentelemetry">OpenTelemetry</option>
-                  <option value="github">GitHub Actions</option>
-                </select>
-                <input className={`${inputCls} flex-1`} value={intName} onChange={(e) => setIntName(e.target.value)} placeholder="Integration name" />
-              </div>
-              <div className="flex gap-2">
-                <input className={`${inputCls} flex-1`} value={intUrl} onChange={(e) => setIntUrl(e.target.value)} placeholder="https://prometheus.example.com (if pull-based)" />
-                <Button kind="primary" type="submit"><Plug size={14} /> Add</Button>
-              </div>
-            </form>
+            <IntegrationForm projectId={activeProj} onSaved={refInt} />
             <ul className="mt-4 divide-y divide-rule text-sm">
               {(integrations ?? []).map((i) => (
                 <li key={i.id} className="flex items-center justify-between gap-2 py-2">
-                  <div>
+                  <div className="min-w-0">
                     <p className="font-medium">{i.name} <span className="text-xs text-mute">({i.kind})</span></p>
-                    <p className="text-xs text-faint">Status: {i.last_status} {i.last_error ? `— ${i.last_error}` : ""}</p>
+                    <p className="text-xs text-faint">{humanize(i.last_status)}{i.last_checked_at ? `, last read ${ago(i.last_checked_at)}` : ""}</p>
+                    {i.last_error && <p className={`break-words text-xs ${i.last_status === "error" ? "text-bad" : "text-warn"}`}>{i.last_error}</p>}
                   </div>
-                  <Button onClick={() => testInt(i.id)}>Test</Button>
+                  <div className="flex shrink-0 gap-1.5">
+                    <Button onClick={() => testInt(i.id)}>Read now</Button>
+                    <Button onClick={() => removeInt(i)} aria-label={`Remove ${i.name}`}><Trash2 size={12} /></Button>
+                  </div>
                 </li>
               ))}
             </ul>

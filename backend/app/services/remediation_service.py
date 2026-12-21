@@ -63,11 +63,16 @@ class RemediationError(ValueError):
     pass
 
 
-def validate_action(db: Session, action_type: str, target: str, params: dict) -> dict:
+def _target(db: Session, incident: Incident, name: str) -> Service | None:
+    """Service names repeat across tenants, so a target is always resolved inside the incident's own project."""
+    return db.scalar(select(Service).where(Service.project_id == incident.project_id, Service.name == name))
+
+
+def validate_action(db: Session, incident: Incident, action_type: str, target: str, params: dict) -> dict:
     spec = ACTION_CATALOG.get(action_type)
     if not spec:
         raise RemediationError(f"action '{action_type}' is not in the allow-list")
-    svc = db.scalar(select(Service).where(Service.name == target))
+    svc = _target(db, incident, target)
     if not svc:
         raise RemediationError(f"unknown service '{target}'")
     if spec["mutating"] and not svc.is_simulated:
@@ -99,7 +104,7 @@ def validate_action(db: Session, action_type: str, target: str, params: dict) ->
 
 def propose(db: Session, incident: Incident, action_type: str, target: str, params: dict, reason: str,
             rank: int, hypothesis_id: str | None, actor: str = "remediation_agent") -> RemediationAction:
-    clean = validate_action(db, action_type, target, params)
+    clean = validate_action(db, incident, action_type, target, params)
     spec = ACTION_CATALOG[action_type]
     existing = db.scalar(select(RemediationAction).where(
         RemediationAction.incident_id == incident.id, RemediationAction.action_type == action_type,
@@ -149,14 +154,14 @@ def execute(action_id: int, actor: str) -> dict:
                                                           ApprovalRecord.decision == "approved"))
         if action.status != "approved" or not approval:
             raise RemediationError("action has not been approved by a human; refusing to execute")
-        validate_action(db, action.action_type, action.target_service, action.parameters)  # re-validate at execution time
+        validate_action(db, action.incident, action.action_type, action.target_service, action.parameters)  # re-validate at execution time
         action.status = "executing"
         audit(db, actor, "remediation.executing", "remediation_action", action.id, incident_id=action.incident_id,
               approved_by=approval.approver)
         atype, target, params, incident_id = action.action_type, action.target_service, dict(action.parameters), action.incident_id
 
     try:
-        result = _apply(atype, target, params)
+        result = _apply(incident_id, atype, target, params)
         status = "succeeded"
     except Exception as exc:  # recorded, never re-raised into the caller's request
         result, status = {"error": str(exc)}, "failed"
@@ -173,9 +178,9 @@ def execute(action_id: int, actor: str) -> dict:
     return {"action_id": action_id, "status": status, "result": result}
 
 
-def _apply(atype: str, target: str, params: dict) -> dict:
+def _apply(incident_id: int, atype: str, target: str, params: dict) -> dict:
     with session_scope() as db:
-        svc = db.scalar(select(Service).where(Service.name == target))
+        svc = _target(db, db.get(Incident, incident_id), target)
         if atype == "restart_service":
             res = simulator.restart_service(target)
         elif atype == "scale_service":
@@ -195,7 +200,7 @@ def _apply(atype: str, target: str, params: dict) -> dict:
             cfg = dict(svc.config or {})
             db_cfg = {}
             for dep in svc.dependencies or []:
-                d = db.scalar(select(Service).where(Service.name == dep))
+                d = _target(db, db.get(Incident, incident_id), dep)
                 if d and d.kind == "database":
                     db_cfg[dep] = d.config
             pool = cfg.get("pool_size", 0) + cfg.get("max_overflow", 0)

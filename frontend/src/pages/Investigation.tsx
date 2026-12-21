@@ -9,6 +9,8 @@ import { errorMessage, get, operatorName, post } from "../services/api";
 import type { Evidence, Hypothesis, Incident, IncidentDetail } from "../types";
 import { ago, humanize, pct } from "../utils/format";
 
+const LOG_SOURCE: Record<string, string> = { loki: "Loki", elasticsearch: "Elasticsearch", kubernetes_event: "Kubernetes event" };
+
 export default function Investigation() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -92,7 +94,7 @@ export function IncidentInvestigation({ id }: { id: string }) {
               <Panel className="p-4">
                 <p className="text-sm leading-relaxed">{rep.summary}</p>
                 {rep.root_cause && <p className="mt-3 text-sm"><span className="text-mute">Most likely cause: </span><strong>{rep.root_cause}</strong> ({pct(rep.confidence)} confidence)</p>}
-                <p className="mt-2 text-xs text-faint">Confidence reflects how much confirmed evidence matches the failure signature. It is not a probability, and external articles never raise it on their own.</p>
+                <p className="mt-2 text-xs text-faint">Confidence reflects how much independent evidence (metric changes, new log messages, releases, Kubernetes state) points at this service and not another. It is not a probability, and external articles never raise it on their own.</p>
               </Panel>
             ) : <Empty title={running ? "Investigation in progress" : "No report yet"}>{running ? `Stage: ${humanize(d.current_stage)} (${d.investigation_progress}%)` : "Start an investigation to have the agents analyse this incident."}</Empty>}
           </Section>
@@ -115,7 +117,8 @@ export function IncidentInvestigation({ id }: { id: string }) {
                           <span className="text-xs text-faint">{humanize(e.kind)}</span>
                           {e.kind.startsWith("physical") || e.source.startsWith("physical") ? <SourceTag source="simulated" label="Simulated sensor" />
                             : e.kind === "inspection" ? <SourceTag source="cyberwave" /> : e.kind === "metric" ? <SourceTag source="ml" label="Metrics" />
-                            : e.kind === "log" ? <SourceTag source="logs" /> : null}
+                            : e.kind === "kubernetes" ? <SourceTag source="real" label="Kubernetes" />
+                            : e.kind === "log" ? <SourceTag source="logs" label={LOG_SOURCE[String(e.data?.source)]} /> : null}
                         </span>
                       </div>
                       <p className="mt-0.5 whitespace-pre-wrap break-words text-xs text-mute">{e.content}</p>

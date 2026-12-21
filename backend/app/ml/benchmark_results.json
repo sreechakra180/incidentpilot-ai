@@ -1,0 +1,173 @@
+{
+  "source": "https://zenodo.org/records/14590730",
+  "citation": "RCAEval RE1, CC-BY-4.0",
+  "telemetry": "real, recorded from Kubernetes deployments",
+  "faults": "injected",
+  "generated_at": "2026-12-21T06:12:56+00:00",
+  "results": [
+    {
+      "dataset": "RE1-OB",
+      "system": "Online Boutique",
+      "role": "development",
+      "cases": 125,
+      "root_cause": {
+        "known_onset": {
+          "ac@1": 0.88,
+          "ac@3": 0.936,
+          "avg@5": 0.942,
+          "cases": 125
+        },
+        "end_to_end": {
+          "ac@1": 0.864,
+          "ac@3": 0.928,
+          "avg@5": 0.934,
+          "cases": 125
+        },
+        "by_fault": {
+          "cpu": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "delay": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "disk": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "loss": {
+            "ac@1": 0.4,
+            "ac@3": 0.68,
+            "avg@5": 0.712,
+            "cases": 25
+          },
+          "mem": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          }
+        },
+        "baselines": {
+          "without_dependency_graph": {
+            "ac@1": 0.704,
+            "ac@3": 0.92,
+            "avg@5": 0.894,
+            "cases": 125
+          },
+          "max_robust_z": {
+            "ac@1": 0.72,
+            "ac@3": 0.936,
+            "avg@5": 0.893,
+            "cases": 125
+          }
+        }
+      },
+      "detection": {
+        "faults_detected": 124,
+        "detection_rate": 0.992,
+        "median_time_to_detect_s": 27.5,
+        "healthy_periods_with_false_alarm": 21,
+        "false_alarm_rate": 0.168,
+        "point_level_root_service": {
+          "precision": 0.99,
+          "recall": 0.866,
+          "f1": 0.924,
+          "tp": 9916,
+          "fp": 101,
+          "tn": 8699,
+          "fn": 1532
+        }
+      }
+    },
+    {
+      "dataset": "RE1-SS",
+      "system": "Sock Shop",
+      "role": "held_out",
+      "cases": 125,
+      "root_cause": {
+        "known_onset": {
+          "ac@1": 0.944,
+          "ac@3": 0.944,
+          "avg@5": 0.946,
+          "cases": 125
+        },
+        "end_to_end": {
+          "ac@1": 0.944,
+          "ac@3": 0.944,
+          "avg@5": 0.946,
+          "cases": 125
+        },
+        "by_fault": {
+          "cpu": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "delay": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "disk": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          },
+          "loss": {
+            "ac@1": 0.72,
+            "ac@3": 0.72,
+            "avg@5": 0.728,
+            "cases": 25
+          },
+          "mem": {
+            "ac@1": 1.0,
+            "ac@3": 1.0,
+            "avg@5": 1.0,
+            "cases": 25
+          }
+        },
+        "baselines": {
+          "without_dependency_graph": {
+            "ac@1": 0.888,
+            "ac@3": 0.96,
+            "avg@5": 0.947,
+            "cases": 125
+          },
+          "max_robust_z": {
+            "ac@1": 0.848,
+            "ac@3": 0.992,
+            "avg@5": 0.96,
+            "cases": 125
+          }
+        }
+      },
+      "detection": {
+        "faults_detected": 125,
+        "detection_rate": 1.0,
+        "median_time_to_detect_s": 25.0,
+        "healthy_periods_with_false_alarm": 6,
+        "false_alarm_rate": 0.048,
+        "point_level_root_service": {
+          "precision": 0.994,
+          "recall": 0.909,
+          "f1": 0.95,
+          "tp": 8263,
+          "fp": 49,
+          "tn": 2951,
+          "fn": 824
+        }
+      }
+    }
+  ]
+}
